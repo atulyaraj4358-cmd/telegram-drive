@@ -87,6 +87,14 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .lb .nav.l{left:8px}.lb .nav.r{right:8px}
 .lb a.btn{text-decoration:none;display:inline-block}
 .toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 22px);transform:translateX(-50%);z-index:60;background:var(--y);color:#0b0b12;font-weight:800;border:2px solid #000;border-radius:14px;padding:10px 16px;box-shadow:0 4px 0 #000;max-width:90vw}
+.lnk{text-align:right;margin:-2px 2px 6px}
+.lnk button{font:inherit;font-size:14px;font-weight:700;border:0;background:none;color:var(--c);cursor:pointer;padding:4px 0}
+#kmsg{min-height:20px;margin:6px 2px;color:#ff7b9c;font-size:14px}
+.mdl{align-items:center;justify-content:center;padding:18px;z-index:70}
+.mdl .panel h3{margin:0 0 4px;font-size:22px;font-weight:900;text-align:center}
+.mdl .sub{margin:6px auto 10px}
+.mdl .row2{display:flex;gap:10px;margin-top:6px}.mdl .row2 .btn{flex:1}
+.code{font:800 21px/1.35 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.06em;text-align:center;background:var(--y);color:#0b0b12;border:2px solid #000;border-radius:14px;padding:16px 10px;margin:12px 0;-webkit-user-select:all;user-select:all;word-break:break-all}
 </style></head><body>
 
 <div id="login" hidden>
@@ -96,7 +104,9 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
   <div class="panel">
     <div class="seg"><button id="tLogin" class="on" type="button">Login</button><button id="tReg" type="button">Sign up</button></div>
     <div class="field"><input class="in" id="u" placeholder="Username" autocapitalize="none" autocomplete="username"></div>
+    <div class="field" id="fCode" hidden><input class="in" id="rc" placeholder="Recovery code" autocapitalize="characters" autocomplete="off" spellcheck="false"></div>
     <div class="field"><input class="in" id="p" type="password" placeholder="Password" autocomplete="current-password"><button class="eye" id="eye" type="button" aria-label="Show password">&#128065;</button></div>
+    <div class="lnk" id="fgt"><button type="button" id="forgot">Forgot password?</button></div><div class="lnk" id="back" hidden><button type="button" id="backBtn">&#8249; Back to login</button></div>
     <div id="msg"></div>
     <button class="btn" id="go" type="button" style="width:100%">Login</button>
   </div>
@@ -106,7 +116,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 <div id="app" hidden>
   <div class="bar">
     <div class="mini"><i></i><b>MY DRIVE</b></div>
-    <div class="chip"><div class="avatar" id="av"></div><span class="n" id="un"></span><button id="out" type="button">Logout</button></div>
+    <div class="chip"><div class="avatar" id="av"></div><span class="n" id="un"></span><button id="key" type="button" title="Recovery code" aria-label="Recovery code">&#128273;</button><button id="out" type="button">Logout</button></div>
   </div>
   <div class="hero">
     <h2 id="hi"></h2>
@@ -135,6 +145,8 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
   </div>
   <div class="stage" id="lbst"></div>
 </div>
+<div class="lb mdl" id="mdl" hidden><div class="panel"><h3 id="mt"></h3><p class="sub" id="mp"></p><div class="code" id="mc"></div><div class="row2"><button class="btn ghost" id="mcopy" type="button">Copy</button><button class="btn" id="mok" type="button">I saved it</button></div></div></div>
+<div class="lb mdl" id="kdl" hidden><div class="panel"><h3>New recovery code</h3><p class="sub">Enter your password to create a new code. Your old code will stop working.</p><input class="in" id="kp" type="password" placeholder="Password" autocomplete="current-password"><div id="kmsg"></div><div class="row2"><button class="btn ghost" id="kc" type="button">Cancel</button><button class="btn" id="kg" type="button">Create code</button></div></div></div>
 <div class="toast" id="toast" hidden></div>
 
 <script>
@@ -149,18 +161,40 @@ function sz(b){return b>=1073741824?(b/1073741824).toFixed(2)+" GB":b>=1048576?(
 var tt;function toast(m){var t=$("#toast");t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(function(){t.hidden=true},2600)}
 async function api(p,o){var r=await fetch(p,o);var j=await r.json().catch(function(){return{}});if(!r.ok)throw new Error(j.error||"Error");return j}
 
-function setMode(m){S.mode=m;$("#tLogin").className=m=="login"?"on":"";$("#tReg").className=m=="reg"?"on":"";$("#go").textContent=m=="login"?"Login":"Create account";$("#p").autocomplete=m=="login"?"current-password":"new-password";$("#msg").textContent=""}
+function setMode(m){
+  S.mode=m;var r=m=="reset";
+  $("#tLogin").className=m=="login"?"on":"";$("#tReg").className=m=="reg"?"on":"";
+  document.querySelector(".seg").hidden=r;$("#fCode").hidden=!r;$("#fgt").hidden=m!="login";$("#back").hidden=!r;
+  $("#go").textContent=m=="login"?"Login":m=="reg"?"Create account":"Reset password";
+  $("#p").placeholder=r?"New password":"Password";
+  $("#p").autocomplete=m=="login"?"current-password":"new-password";$("#msg").textContent="";
+}
 $("#tLogin").onclick=function(){setMode("login")};
 $("#tReg").onclick=function(){setMode("reg")};
+$("#forgot").onclick=function(){setMode("reset")};
+$("#backBtn").onclick=function(){setMode("login")};
 $("#eye").onclick=function(){var p=$("#p");p.type=p.type=="password"?"text":"password"};
+function showCode(code,title,text,done){$("#mt").textContent=title;$("#mp").textContent=text;$("#mc").textContent=code;$("#mdl").hidden=false;S.after=done}
+$("#mok").onclick=function(){$("#mdl").hidden=true;var f=S.after;S.after=null;if(f)f()};
+$("#mcopy").onclick=function(){var c=$("#mc").textContent;if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(c).then(function(){toast("Copied")},function(){toast("Press and hold the code to copy")})}else toast("Press and hold the code to copy")};
 async function auth(){
   var b=$("#go");b.disabled=true;$("#msg").textContent="";
-  try{await api("/api/"+(S.mode=="login"?"login":"register"),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({username:$("#u").value.trim(),password:$("#p").value})});$("#p").value="";load()}
-  catch(e){$("#msg").textContent=e.message}
+  try{
+    var body={username:$("#u").value.trim(),password:$("#p").value};
+    if(S.mode=="reset")body.code=$("#rc").value;
+    var j=await api("/api/"+(S.mode=="login"?"login":S.mode=="reg"?"register":"reset"),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+    $("#p").value="";
+    if(S.mode=="reg")showCode(j.recovery,"Save your recovery code","This is the only way to reset your password if you forget it. It is shown once, so copy it and keep it safe.",load);
+    else if(S.mode=="reset"){$("#rc").value="";showCode(j.recovery,"Password updated","Your old recovery code no longer works. Save this new one.",function(){setMode("login");toast("Now log in with your new password")})}
+    else load();
+  }catch(e){$("#msg").textContent=e.message}
   b.disabled=false;
 }
 $("#go").onclick=auth;
-["#u","#p"].forEach(function(s){$(s).addEventListener("keydown",function(e){if(e.key=="Enter")auth()})});
+$("#key").onclick=function(){$("#kp").value="";$("#kmsg").textContent="";$("#kdl").hidden=false};
+$("#kc").onclick=function(){$("#kdl").hidden=true};
+$("#kg").onclick=async function(){try{var j=await api("/api/recovery",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({password:$("#kp").value})});$("#kdl").hidden=true;showCode(j.recovery,"New recovery code","Your old code no longer works. Save this one.",null)}catch(e){$("#kmsg").textContent=e.message}};
+["#u","#p","#rc"].forEach(function(s){$(s).addEventListener("keydown",function(e){if(e.key=="Enter")auth()})});
 $("#out").onclick=async function(){await api("/api/logout",{method:"POST"});load()};
 
 async function load(){

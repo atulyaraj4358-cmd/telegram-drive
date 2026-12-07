@@ -51,6 +51,27 @@ async function startSession(env, userId) {
 const tg = (env, method, body) =>
   fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, { method: "POST", body });
 
+const REC_SQL = "CREATE TABLE IF NOT EXISTS recovery (user_id INTEGER PRIMARY KEY, hash TEXT NOT NULL)";
+let recReady = false;
+async function ensureRec(env) {
+  if (!recReady) { await env.DB.prepare(REC_SQL).run(); recReady = true; }
+}
+function newCode() {
+  const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  let s = "";
+  for (let i = 0; i < 16; i++) { s += A[b[i] % 32]; if (i % 4 === 3 && i < 15) s += "-"; }
+  return s;
+}
+const normCode = (c) => String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+async function makeRecovery(env, userId, salt) {
+  await ensureRec(env);
+  const code = newCode();
+  const h = await hashPw(normCode(code), salt + "rec");
+  await env.DB.prepare("INSERT OR REPLACE INTO recovery (user_id, hash) VALUES (?, ?)").bind(userId, h).run();
+  return code;
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -104,7 +125,8 @@ export default {
       const res = await env.DB.prepare("INSERT INTO users (username, salt, hash) VALUES (?, ?, ?)")
         .bind(username.toLowerCase(), salt, hash).run();
       const cookie = await startSession(env, res.meta.last_row_id);
-      return json({ ok: true }, 200, { "set-cookie": cookie });
+      const recovery = await makeRecovery(env, res.meta.last_row_id, salt);
+      return json({ ok: true, recovery }, 200, { "set-cookie": cookie });
     }
 
     if (path === "/api/login" && req.method === "POST") {
@@ -113,6 +135,23 @@ export default {
       if (!u || (await hashPw(password || "", u.salt)) !== u.hash) return json({ error: "Wrong username or password" }, 401);
       const cookie = await startSession(env, u.id);
       return json({ ok: true }, 200, { "set-cookie": cookie });
+    }
+
+    if (path === "/api/reset" && req.method === "POST") {
+      const { username, code, password } = await req.json().catch(() => ({}));
+      if (!password || password.length < 6) return json({ error: "Password must be at least 6 characters" }, 400);
+      await ensureRec(env);
+      const bad = () => json({ error: "Wrong username or recovery code" }, 401);
+      const u = await env.DB.prepare("SELECT * FROM users WHERE username = ?").bind((username || "").toLowerCase()).first();
+      if (!u) return bad();
+      const r = await env.DB.prepare("SELECT hash FROM recovery WHERE user_id = ?").bind(u.id).first();
+      if (!r || (await hashPw(normCode(code), u.salt + "rec")) !== r.hash) return bad();
+      const salt = crypto.randomUUID();
+      const hash = await hashPw(password, salt);
+      await env.DB.prepare("UPDATE users SET salt = ?, hash = ? WHERE id = ?").bind(salt, hash, u.id).run();
+      await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(u.id).run();
+      const recovery = await makeRecovery(env, u.id, salt);
+      return json({ ok: true, recovery });
     }
 
     if (path === "/api/logout" && req.method === "POST") {
@@ -172,6 +211,12 @@ export default {
       if (m && req.method === "DELETE") {
         await env.DB.prepare("DELETE FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).run();
         return json({ ok: true });
+      }
+      if (path === "/api/recovery" && req.method === "POST") {
+        const { password } = await req.json().catch(() => ({}));
+        const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
+        if (!u || (await hashPw(password || "", u.salt)) !== u.hash) return json({ error: "Wrong password" }, 401);
+        return json({ ok: true, recovery: await makeRecovery(env, u.id, u.salt) });
       }
       return json({ error: "Not found" }, 404);
     }
