@@ -10,3 +10,5 @@ database_id = "d71c4742-fe36-4283-bcf1-7c680f2dc096"
 # Secrets (wrangler secret put ... ya dashboard me daalo, yahan nahi):
 # BOT_TOKEN, CHANNEL_ID, WEBHOOK_SECRET
 # Optional var: MINIAPP_LINK = "https://t.me/YourBot/app"
+[vars]
+MINIAPP_LINK = "https://t.me/Raaaaaaaaajjjjj_bot/Save"
