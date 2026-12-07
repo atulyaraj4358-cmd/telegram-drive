@@ -5,7 +5,7 @@ compatibility_date = "2024-11-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "drive-db"
-database_id = "PASTE_YOUR_D1_ID_HERE"
+database_id = "d71c4742-fe36-4283-bcf1-7c680f2dc096"
 
 # Secrets (wrangler secret put ... ya dashboard me daalo, yahan nahi):
 # BOT_TOKEN, CHANNEL_ID, WEBHOOK_SECRET
