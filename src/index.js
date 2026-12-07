@@ -73,7 +73,7 @@ export default {
           body: JSON.stringify({
             chat_id: msg.chat.id,
             reply_to_message_id: msg.message_id,
-            text: "📂 Apni photos, videos aur files yahan se kholo:",
+            text: "📂 Open your photos, videos and files here:",
             reply_markup: { inline_keyboard: [[{ text: "Open My Files", url: link }]] },
           }),
         });
@@ -95,10 +95,10 @@ export default {
     // ---------- Auth ----------
     if (path === "/api/register" && req.method === "POST") {
       const { username, password } = await req.json().catch(() => ({}));
-      if (!/^[a-zA-Z0-9_]{3,20}$/.test(username || "")) return json({ error: "Username 3-20 letters/numbers/_ hona chahiye" }, 400);
-      if (!password || password.length < 6) return json({ error: "Password kam se kam 6 character ka ho" }, 400);
+      if (!/^[a-zA-Z0-9_]{3,20}$/.test(username || "")) return json({ error: "Username must be 3-20 letters, numbers or _" }, 400);
+      if (!password || password.length < 6) return json({ error: "Password must be at least 6 characters" }, 400);
       const exists = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(username.toLowerCase()).first();
-      if (exists) return json({ error: "Ye username le liya gaya hai" }, 409);
+      if (exists) return json({ error: "This username is already taken" }, 409);
       const salt = crypto.randomUUID();
       const hash = await hashPw(password, salt);
       const res = await env.DB.prepare("INSERT INTO users (username, salt, hash) VALUES (?, ?, ?)")
@@ -110,7 +110,7 @@ export default {
     if (path === "/api/login" && req.method === "POST") {
       const { username, password } = await req.json().catch(() => ({}));
       const u = await env.DB.prepare("SELECT * FROM users WHERE username = ?").bind((username || "").toLowerCase()).first();
-      if (!u || (await hashPw(password || "", u.salt)) !== u.hash) return json({ error: "Username ya password galat hai" }, 401);
+      if (!u || (await hashPw(password || "", u.salt)) !== u.hash) return json({ error: "Wrong username or password" }, 401);
       const cookie = await startSession(env, u.id);
       return json({ ok: true }, 200, { "set-cookie": cookie });
     }
@@ -124,7 +124,7 @@ export default {
     // ---------- Files (login required) ----------
     if (path.startsWith("/api/")) {
       const user = await currentUser(req, env);
-      if (!user) return json({ error: "Login karo" }, 401);
+      if (!user) return json({ error: "Please log in" }, 401);
 
       if (path === "/api/files" && req.method === "GET") {
         const { results } = await env.DB.prepare(
@@ -136,8 +136,8 @@ export default {
       if (path === "/api/upload" && req.method === "POST") {
         const form = await req.formData();
         const file = form.get("file");
-        if (!file || typeof file === "string") return json({ error: "File nahi mili" }, 400);
-        if (file.size > MAX_SIZE) return json({ error: "File 50MB se badi hai" }, 400);
+        if (!file || typeof file === "string") return json({ error: "No file received" }, 400);
+        if (file.size > MAX_SIZE) return json({ error: "File is larger than 50 MB" }, 400);
         const fd = new FormData();
         fd.append("chat_id", env.CHANNEL_ID);
         fd.append("document", file, file.name);
@@ -155,9 +155,9 @@ export default {
       const m = path.match(/^\/api\/file\/(\d+)$/);
       if (m && req.method === "GET") {
         const f = await env.DB.prepare("SELECT * FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).first();
-        if (!f) return json({ error: "Nahi mila" }, 404);
+        if (!f) return json({ error: "Not found" }, 404);
         const info = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${f.file_id}`)).json();
-        if (!info.ok) return json({ error: "Ye file 20MB se badi hai, bot isse wapas nahi la sakta" }, 413);
+        if (!info.ok) return json({ error: "This file is over 20 MB, so it cannot be fetched back" }, 413);
         const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
         const disp = url.searchParams.get("dl") ? "attachment" : "inline";
         return new Response(r.body, {

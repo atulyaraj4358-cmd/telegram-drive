@@ -1,5 +1,5 @@
 export const PAGE = `<!doctype html>
-<html lang="hi"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07070b">
 <title>My Drive</title>
@@ -35,7 +35,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .field{position:relative;margin-bottom:10px}
 .field .eye{position:absolute;right:6px;top:6px;width:42px;height:42px;border:0;background:transparent;color:var(--mut);font-size:18px;cursor:pointer}
 #msg{min-height:20px;margin:4px 2px 10px;color:#ff7b9c;font-size:14px}
-.foot{color:var(--mut);font-size:13px;margin-top:16px;text-align:center}
+.foot{color:var(--mut);font-size:13px;margin-top:16px;text-align:center;line-height:1.7}.cp{display:inline-block;margin-top:6px;font-size:12px;opacity:.8}
 #app{max-width:1000px;margin:auto;padding:calc(env(safe-area-inset-top,0px) + 14px) 14px calc(env(safe-area-inset-bottom,0px) + 80px)}
 .bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px}
 .mini{display:flex;align-items:center;gap:10px}
@@ -92,15 +92,15 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 <div id="login" hidden>
   <div class="logo-card"><svg viewBox="0 0 64 56"><rect x="2" y="2" width="60" height="52" rx="9" fill="rgba(255,255,255,.28)" stroke="#fff" stroke-width="3"/><circle cx="46" cy="18" r="6" fill="#fff"/><path d="M6 46 L22 26 L34 40 L42 32 L58 46 Z" fill="#fff"/></svg></div>
   <h1 class="brand">MY DRIVE</h1>
-  <p class="sub">Apni photos, videos aur files. Kisi bhi phone se kholo, sab wahin milega.</p>
+  <p class="sub">Your photos, videos and files. Open them from any phone and everything is right there.</p>
   <div class="panel">
-    <div class="seg"><button id="tLogin" class="on" type="button">Login</button><button id="tReg" type="button">Naya account</button></div>
+    <div class="seg"><button id="tLogin" class="on" type="button">Login</button><button id="tReg" type="button">Sign up</button></div>
     <div class="field"><input class="in" id="u" placeholder="Username" autocapitalize="none" autocomplete="username"></div>
     <div class="field"><input class="in" id="p" type="password" placeholder="Password" autocomplete="current-password"><button class="eye" id="eye" type="button" aria-label="Show password">&#128065;</button></div>
     <div id="msg"></div>
     <button class="btn" id="go" type="button" style="width:100%">Login</button>
   </div>
-  <div class="foot">Files Telegram me safe rehti hain</div>
+  <div class="foot">&#128274; Encrypted connection (HTTPS)<br>Your files are kept in Atulya&#39;s private storage<br><span class="cp">&copy;Atulya Dec 2026</span></div>
 </div>
 
 <div id="app" hidden>
@@ -122,7 +122,8 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
     <div class="tabs" id="tabs"></div>
   </div>
   <div class="grid" id="grid"></div>
-  <div class="empty" id="empty" hidden><b>Yahan kuch nahi mila</b>Upload dabao aur apni pehli file daalo (50MB tak).</div>
+  <div class="foot" style="margin-top:34px"><span class="cp">&copy;Atulya Dec 2026</span></div>
+  <div class="empty" id="empty" hidden><b>Nothing here yet</b>Tap Upload to add your first file (up to 50 MB).</div>
 </div>
 
 <div class="lb" id="lb" hidden>
@@ -148,7 +149,7 @@ function sz(b){return b>=1073741824?(b/1073741824).toFixed(2)+" GB":b>=1048576?(
 var tt;function toast(m){var t=$("#toast");t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(function(){t.hidden=true},2600)}
 async function api(p,o){var r=await fetch(p,o);var j=await r.json().catch(function(){return{}});if(!r.ok)throw new Error(j.error||"Error");return j}
 
-function setMode(m){S.mode=m;$("#tLogin").className=m=="login"?"on":"";$("#tReg").className=m=="reg"?"on":"";$("#go").textContent=m=="login"?"Login":"Account banao";$("#p").autocomplete=m=="login"?"current-password":"new-password";$("#msg").textContent=""}
+function setMode(m){S.mode=m;$("#tLogin").className=m=="login"?"on":"";$("#tReg").className=m=="reg"?"on":"";$("#go").textContent=m=="login"?"Login":"Create account";$("#p").autocomplete=m=="login"?"current-password":"new-password";$("#msg").textContent=""}
 $("#tLogin").onclick=function(){setMode("login")};
 $("#tReg").onclick=function(){setMode("reg")};
 $("#eye").onclick=function(){var p=$("#p");p.type=p.type=="password"?"text":"password"};
@@ -176,7 +177,7 @@ function render(){
   var tot=0,c={all:S.files.length,img:0,vid:0,doc:0};
   S.files.forEach(function(f){tot+=f.size;c[kind(f.mime)]++});
   $("#stats").textContent=S.files.length+" files · "+sz(tot);
-  var T=[["all","Sab"],["img","Photos"],["vid","Videos"],["doc","Files"]];
+  var T=[["all","All"],["img","Photos"],["vid","Videos"],["doc","Files"]];
   $("#tabs").innerHTML=T.map(function(t){return '<button type="button" class="tab'+(S.filter==t[0]?" on":"")+'" data-k="'+t[0]+'">'+t[1]+" "+c[t[0]]+"</button>"}).join("");
   var q=S.q.toLowerCase();
   S.view=S.files.filter(function(f){return(S.filter=="all"||kind(f.mime)==S.filter)&&(!q||f.name.toLowerCase().indexOf(q)>=0)});
@@ -200,17 +201,17 @@ function openLb(i){
   $("#lb").hidden=false;document.body.style.overflow="hidden";
   $("#lbn").textContent=f.name;$("#lbs").textContent=sz(f.size)+" · "+(i+1)+"/"+S.view.length;
   $("#lbd").href=src+"?dl=1";
-  var h=k=="img"?'<img alt="" src="'+src+'">':k=="vid"?'<video src="'+src+'" controls autoplay playsinline></video>':'<div class="nope"><div class="doc" style="position:static;background:none"><b style="font-size:26px;color:#0b0b12;background:#ffd60a;border-radius:12px;padding:12px 14px;display:inline-block;transform:rotate(-6deg)">'+esc(ext(f.name))+'</b></div><p>Is file ka preview nahi hota. Download dabao.</p></div>';
+  var h=k=="img"?'<img alt="" src="'+src+'">':k=="vid"?'<video src="'+src+'" controls autoplay playsinline></video>':'<div class="nope"><div class="doc" style="position:static;background:none"><b style="font-size:26px;color:#0b0b12;background:#ffd60a;border-radius:12px;padding:12px 14px;display:inline-block;transform:rotate(-6deg)">'+esc(ext(f.name))+'</b></div><p>No preview for this file. Tap Download.</p></div>';
   st.innerHTML=h+'<button class="nav l" id="pv" type="button">&#8249;</button><button class="nav r" id="nx" type="button">&#8250;</button>';
   var m=st.querySelector("img,video");
-  if(m)m.addEventListener("error",function(){m.outerHTML='<div class="nope"><p>Ye file 20MB se badi hai, bot isse wapas nahi la sakta.</p></div>'});
+  if(m)m.addEventListener("error",function(){m.outerHTML='<div class="nope"><p>This file is over 20 MB, so it cannot be previewed.</p></div>'});
   $("#pv").onclick=function(){openLb(S.cur-1)};$("#nx").onclick=function(){openLb(S.cur+1)};
 }
 function closeLb(){$("#lb").hidden=true;$("#lbst").innerHTML="";document.body.style.overflow=""}
 $("#lbc").onclick=closeLb;
 $("#lbx").onclick=async function(){
-  var f=S.view[S.cur];if(!f||!confirm("Ye file delete karein?"))return;
-  try{await api("/api/file/"+f.id,{method:"DELETE"});closeLb();toast("Delete ho gaya");load()}catch(e){toast(e.message)}
+  var f=S.view[S.cur];if(!f||!confirm("Delete this file?"))return;
+  try{await api("/api/file/"+f.id,{method:"DELETE"});closeLb();toast("Deleted");load()}catch(e){toast(e.message)}
 };
 document.addEventListener("keydown",function(e){if($("#lb").hidden)return;if(e.key=="Escape")closeLb();if(e.key=="ArrowLeft")openLb(S.cur-1);if(e.key=="ArrowRight")openLb(S.cur+1)});
 
@@ -229,12 +230,12 @@ async function uploadAll(list){
     el.innerHTML='<div class="nm"><span></span><span></span></div><div class="tr"><div class="fl"></div></div>';
     el.firstChild.firstChild.textContent=f.name;qd.appendChild(el);
     var row={el:el,fl:el.querySelector(".fl"),st:el.firstChild.lastChild};
-    if(f.size>50*1024*1024){el.className="up bad";row.st.textContent="50MB se badi";continue}
+    if(f.size>50*1024*1024){el.className="up bad";row.st.textContent="Over 50 MB";continue}
     row.st.textContent=sz(f.size);
     if(await up(f,row))n++;
   }
   $("#f").value="";
-  if(n){toast(n+" file upload ho gayi");load()}
+  if(n){toast(n+(n>1?" files":" file")+" uploaded");load()}
   setTimeout(function(){qd.innerHTML=""},4000);
 }
 $("#f").addEventListener("change",function(){if(this.files.length)uploadAll(Array.prototype.slice.call(this.files))});
