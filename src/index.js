@@ -51,6 +51,16 @@ async function startSession(env, userId) {
 const tg = (env, method, body) =>
   fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, { method: "POST", body });
 
+const MAX_TOTAL = 150 * 1024 * 1024; // max size of a split upload
+const CHUNK = 20 * 1024 * 1024; // Telegram bot download limit per part
+let partsReady = false;
+async function ensureParts(env) {
+  if (!partsReady) {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS parts (upload_id TEXT NOT NULL, user_id INTEGER NOT NULL, idx INTEGER NOT NULL, file_id TEXT NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (upload_id, idx))").run();
+    partsReady = true;
+  }
+}
+
 const REC_SQL = "CREATE TABLE IF NOT EXISTS recovery (user_id INTEGER PRIMARY KEY, hash TEXT NOT NULL)";
 let recReady = false;
 async function ensureRec(env) {
@@ -191,10 +201,92 @@ export default {
         return json({ ok: true });
       }
 
+      if (path === "/api/upload-part" && req.method === "POST") {
+        const form = await req.formData();
+        const file = form.get("file");
+        const uid = String(form.get("uid") || "");
+        const idx = parseInt(form.get("idx"), 10);
+        const total = parseInt(form.get("total"), 10);
+        const name = String(form.get("name") || "file").slice(0, 200);
+        const mime = String(form.get("mime") || "application/octet-stream").slice(0, 100);
+        if (!file || typeof file === "string" || !/^[A-Za-z0-9-]{8,64}$/.test(uid)) return json({ error: "Bad upload" }, 400);
+        if (!(total >= 2 && total <= Math.ceil(MAX_TOTAL / (18 * 1024 * 1024))) || !(idx >= 0 && idx < total)) return json({ error: "Bad part number" }, 400);
+        if (file.size > CHUNK) return json({ error: "Part is too large" }, 400);
+        await ensureParts(env);
+        const fd = new FormData();
+        fd.append("chat_id", env.CHANNEL_ID);
+        fd.append("document", file, name + ".part" + (idx + 1));
+        fd.append("caption", "user:" + user.username + " part " + (idx + 1) + "/" + total);
+        // one Telegram topic (folder) per big file; falls back to plain messages if Topics are off
+        let thread = 0;
+        const trow = await env.DB.prepare("SELECT file_id FROM parts WHERE upload_id = ? AND user_id = ? AND idx = -1").bind(uid, user.id).first();
+        if (trow) thread = parseInt(trow.file_id.slice(6), 10) || 0;
+        else {
+          try {
+            const t = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/createForumTopic`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ chat_id: env.CHANNEL_ID, name: ("📁 " + name).slice(0, 120) }),
+            })).json();
+            if (t.ok) thread = t.result.message_thread_id;
+          } catch (e) {}
+          await env.DB.prepare("INSERT OR REPLACE INTO parts (upload_id, user_id, idx, file_id, size) VALUES (?, ?, -1, ?, 0)")
+            .bind(uid, user.id, "topic:" + thread).run();
+        }
+        if (thread) fd.append("message_thread_id", String(thread));
+        const data = await (await tg(env, "sendDocument", fd)).json();
+        if (!data.ok) return json({ error: "Telegram error: " + data.description }, 502);
+        await env.DB.prepare("INSERT OR REPLACE INTO parts (upload_id, user_id, idx, file_id, size) VALUES (?, ?, ?, ?, ?)")
+          .bind(uid, user.id, idx, data.result.document.file_id, file.size).run();
+        if (idx === total - 1) {
+          const agg = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(size) AS s FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0").bind(uid, user.id).first();
+          if (agg.n !== total) return json({ error: "Some parts are missing, please upload again" }, 400);
+          if (agg.s > MAX_TOTAL) return json({ error: "File is larger than 150 MB" }, 400);
+          await env.DB.prepare("INSERT INTO files (user_id, file_id, name, size, mime, created) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(user.id, "parts:" + uid, name, agg.s, mime, Date.now()).run();
+        }
+        return json({ ok: true });
+      }
+
       const m = path.match(/^\/api\/file\/(\d+)$/);
       if (m && req.method === "GET") {
         const f = await env.DB.prepare("SELECT * FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).first();
         if (!f) return json({ error: "Not found" }, 404);
+        const disp0 = url.searchParams.get("dl") ? "attachment" : "inline";
+        if (f.file_id.startsWith("parts:")) {
+          await ensureParts(env);
+          const { results: parts } = await env.DB.prepare("SELECT file_id FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0 ORDER BY idx")
+            .bind(f.file_id.slice(6), user.id).all();
+          let i = 0, reader = null;
+          const body = new ReadableStream({
+            async pull(ctrl) {
+              try {
+                for (;;) {
+                  if (!reader) {
+                    if (i >= parts.length) { ctrl.close(); return; }
+                    const info = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${parts[i].file_id}`)).json();
+                    if (!info.ok) throw new Error("part missing");
+                    const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
+                    reader = r.body.getReader();
+                    i++;
+                  }
+                  const { done, value } = await reader.read();
+                  if (done) { reader = null; continue; }
+                  ctrl.enqueue(value);
+                  return;
+                }
+              } catch (e) { ctrl.error(e); }
+            },
+            cancel() { if (reader) reader.cancel(); },
+          });
+          return new Response(body, {
+            headers: {
+              "content-type": f.mime,
+              "content-disposition": `${disp0}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+              "cache-control": "private, max-age=3600",
+            },
+          });
+        }
         const info = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${f.file_id}`)).json();
         if (!info.ok) return json({ error: "This file is over 20 MB, so it cannot be fetched back" }, 413);
         const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
@@ -209,6 +301,11 @@ export default {
       }
 
       if (m && req.method === "DELETE") {
+        const gone = await env.DB.prepare("SELECT file_id FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).first();
+        if (gone && gone.file_id.startsWith("parts:")) {
+          await ensureParts(env);
+          await env.DB.prepare("DELETE FROM parts WHERE upload_id = ? AND user_id = ?").bind(gone.file_id.slice(6), user.id).run();
+        }
         await env.DB.prepare("DELETE FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).run();
         return json({ ok: true });
       }

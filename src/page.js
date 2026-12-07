@@ -133,7 +133,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
   </div>
   <div class="grid" id="grid"></div>
   <div class="foot" style="margin-top:34px"><span class="cp">&copy;Atulya Dec 2026</span></div>
-  <div class="empty" id="empty" hidden><b>Nothing here yet</b>Tap Upload to add your first file (up to 50 MB).</div>
+  <div class="empty" id="empty" hidden><b>Nothing here yet</b>Tap Upload to add your first file (up to 150 MB).</div>
 </div>
 
 <div class="lb" id="lb" hidden>
@@ -249,14 +249,27 @@ $("#lbx").onclick=async function(){
 };
 document.addEventListener("keydown",function(e){if($("#lb").hidden)return;if(e.key=="Escape")closeLb();if(e.key=="ArrowLeft")openLb(S.cur-1);if(e.key=="ArrowRight")openLb(S.cur+1)});
 
-function up(f,row){return new Promise(function(res){
-  var x=new XMLHttpRequest();x.open("POST","/api/upload");
-  x.upload.onprogress=function(e){if(e.lengthComputable)row.fl.style.width=(e.loaded/e.total*100)+"%"};
-  x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}
-    if(x.status<300){row.fl.style.width="100%";row.el.className="up ok";row.st.textContent="Done";res(true)}
-    else{row.el.className="up bad";row.st.textContent=j.error||"Error";res(false)}};
-  x.onerror=function(){row.el.className="up bad";row.st.textContent="Network error";res(false)};
-  var fd=new FormData();fd.append("file",f);x.send(fd)})}
+var CH=18*1024*1024,MAXF=150*1024*1024;
+function post(url,fd,onp){return new Promise(function(res){var x=new XMLHttpRequest();x.open("POST",url);x.upload.onprogress=function(e){if(e.lengthComputable)onp(e.loaded)};x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}res({ok:x.status<300,err:j.error||"Error"})};x.onerror=function(){res({ok:false,err:"Network error"})};x.send(fd)})}
+async function up(f,row){
+  function pct(v){row.fl.style.width=Math.min(100,v/f.size*100)+"%"}
+  var r,fd;
+  if(f.size<=CH){fd=new FormData();fd.append("file",f);r=await post("/api/upload",fd,pct)}
+  else{
+    var uid=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():String(Date.now())+Math.random().toString(16).slice(2);
+    var total=Math.ceil(f.size/CH);
+    for(var i=0;i<total;i++){
+      row.st.textContent="Part "+(i+1)+"/"+total;
+      fd=new FormData();fd.append("file",f.slice(i*CH,Math.min(f.size,(i+1)*CH)),"part");
+      fd.append("uid",uid);fd.append("idx",i);fd.append("total",total);fd.append("name",f.name);fd.append("mime",f.type||"application/octet-stream");
+      r=await post("/api/upload-part",fd,(function(base){return function(l){pct(base+l)}})(i*CH));
+      if(!r.ok)break;
+    }
+  }
+  if(r.ok){row.fl.style.width="100%";row.el.className="up ok";row.st.textContent="Done"}
+  else{row.el.className="up bad";row.st.textContent=r.err}
+  return r.ok;
+}
 async function uploadAll(list){
   var qd=$("#queue"),n=0;
   for(var i=0;i<list.length;i++){
@@ -264,7 +277,7 @@ async function uploadAll(list){
     el.innerHTML='<div class="nm"><span></span><span></span></div><div class="tr"><div class="fl"></div></div>';
     el.firstChild.firstChild.textContent=f.name;qd.appendChild(el);
     var row={el:el,fl:el.querySelector(".fl"),st:el.firstChild.lastChild};
-    if(f.size>50*1024*1024){el.className="up bad";row.st.textContent="Over 50 MB";continue}
+    if(f.size>MAXF){el.className="up bad";row.st.textContent="Over 150 MB";continue}
     row.st.textContent=sz(f.size);
     if(await up(f,row))n++;
   }
