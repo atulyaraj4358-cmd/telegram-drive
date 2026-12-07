@@ -1,0 +1,12 @@
+name = "telegram-drive"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "drive-db"
+database_id = "PASTE_YOUR_D1_ID_HERE"
+
+# Secrets (wrangler secret put ... ya dashboard me daalo, yahan nahi):
+# BOT_TOKEN, CHANNEL_ID, WEBHOOK_SECRET
+# Optional var: MINIAPP_LINK = "https://t.me/YourBot/app"
