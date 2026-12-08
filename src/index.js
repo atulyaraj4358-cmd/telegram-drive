@@ -51,6 +51,42 @@ async function startSession(env, userId) {
 const tg = (env, method, body) =>
   fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`, { method: "POST", body });
 
+// Streams bytes start..end (inclusive) of a file made of one or more Telegram parts
+function streamRange(env, segs, start, end) {
+  let i = 0, pos = 0, reader = null;
+  return new ReadableStream({
+    async pull(ctrl) {
+      try {
+        for (;;) {
+          if (reader) {
+            const { done, value } = await reader.read();
+            if (done) { reader = null; continue; }
+            ctrl.enqueue(value);
+            return;
+          }
+          while (i < segs.length && pos + segs[i].size <= start) { pos += segs[i].size; i++; }
+          if (i >= segs.length || pos > end) { ctrl.close(); return; }
+          const seg = segs[i];
+          const lo = Math.max(start, pos) - pos;
+          const hi = Math.min(end, pos + seg.size - 1) - pos;
+          const info = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${seg.file_id}`)).json();
+          if (!info.ok) throw new Error("part missing");
+          const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
+          if (lo === 0 && hi === seg.size - 1) reader = r.body.getReader();
+          else {
+            const bytes = new Uint8Array(await r.arrayBuffer()).subarray(lo, hi + 1);
+            let used = false;
+            reader = { read: async () => (used ? { done: true } : ((used = true), { done: false, value: bytes })), cancel() {} };
+          }
+          pos += seg.size;
+          i++;
+        }
+      } catch (e) { ctrl.error(e); }
+    },
+    cancel() { if (reader && reader.cancel) reader.cancel(); },
+  });
+}
+
 const MAX_TOTAL = 150 * 1024 * 1024; // max size of a split upload
 const CHUNK = 20 * 1024 * 1024; // Telegram bot download limit per part
 let partsReady = false;
@@ -176,8 +212,9 @@ export default {
       if (!user) return json({ error: "Please log in" }, 401);
 
       if (path === "/api/files" && req.method === "GET") {
+        await ensureParts(env);
         const { results } = await env.DB.prepare(
-          "SELECT id, name, size, mime FROM files WHERE user_id = ? ORDER BY id DESC"
+          "SELECT id, name, size, mime, CASE WHEN file_id LIKE 'parts:%' THEN (SELECT COUNT(*) FROM parts WHERE parts.upload_id = substr(files.file_id, 7) AND parts.idx >= 0) ELSE 0 END AS np FROM files WHERE user_id = ? ORDER BY id DESC"
         ).bind(user.id).all();
         return json({ username: user.username, files: results });
       }
@@ -248,56 +285,63 @@ export default {
         return json({ ok: true });
       }
 
+      const pm = path.match(/^\/api\/file\/(\d+)\/(parts|part\/(\d+))$/);
+      if (pm && req.method === "GET") {
+        const f = await env.DB.prepare("SELECT * FROM files WHERE id = ? AND user_id = ?").bind(pm[1], user.id).first();
+        if (!f || !f.file_id.startsWith("parts:")) return json({ error: "Not found" }, 404);
+        await ensureParts(env);
+        const uid = f.file_id.slice(6);
+        if (pm[2] === "parts") {
+          const { results } = await env.DB.prepare("SELECT idx, size FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0 ORDER BY idx").bind(uid, user.id).all();
+          return json({ parts: results.map((r) => ({ n: r.idx + 1, size: r.size })) });
+        }
+        const n = parseInt(pm[3], 10);
+        const seg = await env.DB.prepare("SELECT file_id, size FROM parts WHERE upload_id = ? AND user_id = ? AND idx = ?").bind(uid, user.id, n - 1).first();
+        if (!seg) return json({ error: "Not found" }, 404);
+        const pname = f.name + ".part" + String(n).padStart(2, "0");
+        return new Response(streamRange(env, [seg], 0, seg.size - 1), {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(pname)}`,
+            "content-length": String(seg.size),
+          },
+        });
+      }
+
       const m = path.match(/^\/api\/file\/(\d+)$/);
       if (m && req.method === "GET") {
         const f = await env.DB.prepare("SELECT * FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).first();
         if (!f) return json({ error: "Not found" }, 404);
-        const disp0 = url.searchParams.get("dl") ? "attachment" : "inline";
+        let segs;
         if (f.file_id.startsWith("parts:")) {
           await ensureParts(env);
-          const { results: parts } = await env.DB.prepare("SELECT file_id FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0 ORDER BY idx")
+          const { results } = await env.DB.prepare("SELECT file_id, size FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0 ORDER BY idx")
             .bind(f.file_id.slice(6), user.id).all();
-          let i = 0, reader = null;
-          const body = new ReadableStream({
-            async pull(ctrl) {
-              try {
-                for (;;) {
-                  if (!reader) {
-                    if (i >= parts.length) { ctrl.close(); return; }
-                    const info = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${parts[i].file_id}`)).json();
-                    if (!info.ok) throw new Error("part missing");
-                    const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
-                    reader = r.body.getReader();
-                    i++;
-                  }
-                  const { done, value } = await reader.read();
-                  if (done) { reader = null; continue; }
-                  ctrl.enqueue(value);
-                  return;
-                }
-              } catch (e) { ctrl.error(e); }
-            },
-            cancel() { if (reader) reader.cancel(); },
-          });
-          return new Response(body, {
-            headers: {
-              "content-type": f.mime,
-              "content-disposition": `${disp0}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-              "cache-control": "private, max-age=3600",
-            },
-          });
+          segs = results;
+        } else segs = [{ file_id: f.file_id, size: f.size }];
+        if (!segs.length || segs.some((x) => x.size > CHUNK)) return json({ error: "This file is over 20 MB, so it cannot be fetched back" }, 413);
+        const total = segs.reduce((n, x) => n + x.size, 0);
+        let start = 0, end = total - 1, partial = false;
+        const rg = req.headers.get("range");
+        if (rg) {
+          const mm = /^bytes=(\d*)-(\d*)$/.exec(rg.trim());
+          if (mm && (mm[1] || mm[2])) {
+            if (mm[1] === "") start = Math.max(0, total - parseInt(mm[2], 10));
+            else { start = parseInt(mm[1], 10); if (mm[2]) end = Math.min(end, parseInt(mm[2], 10)); }
+            if (start > end || start >= total) return new Response(null, { status: 416, headers: { "content-range": "bytes */" + total } });
+            partial = true;
+          }
         }
-        const info = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${f.file_id}`)).json();
-        if (!info.ok) return json({ error: "This file is over 20 MB, so it cannot be fetched back" }, 413);
-        const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
         const disp = url.searchParams.get("dl") ? "attachment" : "inline";
-        return new Response(r.body, {
-          headers: {
-            "content-type": f.mime,
-            "content-disposition": `${disp}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-            "cache-control": "private, max-age=3600",
-          },
-        });
+        const headers = {
+          "content-type": f.mime,
+          "content-disposition": `${disp}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+          "accept-ranges": "bytes",
+          "content-length": String(end - start + 1),
+          "cache-control": "private, max-age=3600",
+        };
+        if (partial) headers["content-range"] = `bytes ${start}-${end}/${total}`;
+        return new Response(streamRange(env, segs, start, end), { status: partial ? 206 : 200, headers });
       }
 
       if (m && req.method === "DELETE") {

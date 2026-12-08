@@ -95,8 +95,38 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 .mdl .sub{margin:6px auto 10px}
 .mdl .row2{display:flex;gap:10px;margin-top:6px}.mdl .row2 .btn{flex:1}
 .code{font:800 21px/1.35 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.06em;text-align:center;background:var(--y);color:#0b0b12;border:2px solid #000;border-radius:14px;padding:16px 10px;margin:12px 0;-webkit-user-select:all;user-select:all;word-break:break-all}
+.spin{display:inline-block;width:18px;height:18px;border-radius:50%;border:3px solid rgba(0,0,0,.25);border-top-color:#0b0b12;animation:spin .7s linear infinite;vertical-align:-3px;margin-right:8px}
+.spin.big{width:42px;height:42px;border-width:4px;border-color:rgba(255,255,255,.2);border-top-color:var(--y);margin:0}
+@keyframes spin{to{transform:rotate(360deg)}}
+.ldr{position:fixed;inset:0;z-index:40;background:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
+.ldr .logo-card{width:74px;height:94px;border-radius:18px}
+.ldr p{margin:0;color:var(--mut);font-weight:600}
+.dots i{display:inline-block;width:11px;height:11px;margin:0 5px;border-radius:50%;background:var(--y);animation:bnc 1s ease-in-out infinite}
+.dots i:nth-child(2){background:var(--p);animation-delay:.15s}.dots i:nth-child(3){background:var(--c);animation-delay:.3s}
+@keyframes bnc{0%,80%,100%{transform:scale(.5);opacity:.4}40%{transform:scale(1);opacity:1}}
+.tile.sk{background:linear-gradient(100deg,var(--ink2) 30%,var(--ink3) 50%,var(--ink2) 70%);background-size:200% 100%;animation:shim 1.2s linear infinite}
+@keyframes shim{to{background-position:-200% 0}}
+.lsp{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+.note{text-align:center;font-size:13px;color:#38e08a;min-height:18px}
+.fold{font-size:58px;line-height:1;filter:drop-shadow(0 6px 0 rgba(0,0,0,.5))}
+.tile.fld .doc{background:linear-gradient(150deg,#3b2a6b,var(--ink2))}
+.tile .pc{position:absolute;right:10px;top:10px;background:var(--y);color:#0b0b12;font-weight:800;font-size:12px;border:2px solid #000;border-radius:99px;padding:3px 9px}
+.fpanel{max-height:88vh;overflow:auto;max-width:440px}
+.ftop{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.ftop .fico{font-size:40px;line-height:1}
+.ftop .ttl{flex:1;min-width:0}
+.ftop .ttl b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ftop .ttl span{font-size:12px;color:var(--mut)}
+.plist{display:grid;gap:8px}
+.prow{display:flex;align-items:center;gap:10px;background:var(--ink);border:1px solid var(--line);border-radius:14px;padding:8px 8px 8px 14px}
+.prow span:first-child{font-weight:700}
+.prow .mut{flex:1;color:var(--mut);font-size:13px}
+.mdl a.btn{text-decoration:none;text-align:center;display:inline-block}
+.fpanel .row2{flex-wrap:wrap}
+.fpanel .row2 .btn{flex:1 1 auto}
 </style></head><body>
 
+<div class="ldr" id="ldr"><div class="logo-card"><svg viewBox="0 0 64 56"><rect x="2" y="2" width="60" height="52" rx="9" fill="rgba(255,255,255,.28)" stroke="#fff" stroke-width="3"/><circle cx="46" cy="18" r="6" fill="#fff"/><path d="M6 46 L22 26 L34 40 L42 32 L58 46 Z" fill="#fff"/></svg></div><div class="dots"><i></i><i></i><i></i></div><p>Opening your drive...</p></div>
 <div id="login" hidden>
   <div class="logo-card"><svg viewBox="0 0 64 56"><rect x="2" y="2" width="60" height="52" rx="9" fill="rgba(255,255,255,.28)" stroke="#fff" stroke-width="3"/><circle cx="46" cy="18" r="6" fill="#fff"/><path d="M6 46 L22 26 L34 40 L42 32 L58 46 Z" fill="#fff"/></svg></div>
   <h1 class="brand">MY DRIVE</h1>
@@ -145,8 +175,14 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
   </div>
   <div class="stage" id="lbst"></div>
 </div>
-<div class="lb mdl" id="mdl" hidden><div class="panel"><h3 id="mt"></h3><p class="sub" id="mp"></p><div class="code" id="mc"></div><div class="row2"><button class="btn ghost" id="mcopy" type="button">Copy</button><button class="btn" id="mok" type="button">I saved it</button></div></div></div>
+<div class="lb mdl" id="mdl" hidden><div class="panel"><h3 id="mt"></h3><p class="sub" id="mp"></p><div class="code" id="mc"></div><div class="note" id="mnote"></div><div class="row2"><button class="btn ghost" id="mcopy" type="button">Copy</button><button class="btn" id="mok" type="button">I saved it</button></div></div></div>
 <div class="lb mdl" id="kdl" hidden><div class="panel"><h3>New recovery code</h3><p class="sub">Enter your password to create a new code. Your old code will stop working.</p><input class="in" id="kp" type="password" placeholder="Password" autocomplete="current-password"><div id="kmsg"></div><div class="row2"><button class="btn ghost" id="kc" type="button">Cancel</button><button class="btn" id="kg" type="button">Create code</button></div></div></div>
+<div class="lb mdl" id="fdl" hidden><div class="panel fpanel">
+  <div class="ftop"><div class="fico">&#128193;</div><div class="ttl"><b id="fn"></b><span id="fs"></span></div><button class="btn sm ghost" id="fx" type="button" aria-label="Close">&#10005;</button></div>
+  <div class="row2"><button class="btn sm" id="fopen" type="button">&#9654; Open full file</button><a class="btn sm ghost" id="ffull" href="#">Download full file</a><button class="btn sm pink" id="fdel" type="button">Delete</button></div>
+  <button class="btn" id="fall" type="button" style="width:100%;margin:12px 0">&#11015; Download all parts</button>
+  <div class="plist" id="plist"></div>
+</div></div>
 <div class="toast" id="toast" hidden></div>
 
 <script>
@@ -174,21 +210,24 @@ $("#tReg").onclick=function(){setMode("reg")};
 $("#forgot").onclick=function(){setMode("reset")};
 $("#backBtn").onclick=function(){setMode("login")};
 $("#eye").onclick=function(){var p=$("#p");p.type=p.type=="password"?"text":"password"};
-function showCode(code,title,text,done){$("#mt").textContent=title;$("#mp").textContent=text;$("#mc").textContent=code;$("#mdl").hidden=false;S.after=done}
+function fb(t){try{var a=document.createElement("textarea");a.value=t;a.style.cssText="position:fixed;opacity:0;top:0";document.body.appendChild(a);a.select();var ok=document.execCommand("copy");document.body.removeChild(a);return ok}catch(e){return false}}
+function copyText(t){try{if(navigator.clipboard&&navigator.clipboard.writeText)return navigator.clipboard.writeText(t).then(function(){return true},function(){return fb(t)})}catch(e){}return Promise.resolve(fb(t))}
+function ldr(on){$("#ldr").hidden=!on}
+function showCode(code,title,text,done){$("#mt").textContent=title;$("#mp").textContent=text;$("#mc").textContent=code;$("#mnote").textContent="";$("#mdl").hidden=false;S.after=done;copyText(code).then(function(ok){$("#mnote").textContent=ok?"\u2713 Copied to your clipboard automatically":"Tap Copy to copy this code"})}
 $("#mok").onclick=function(){$("#mdl").hidden=true;var f=S.after;S.after=null;if(f)f()};
-$("#mcopy").onclick=function(){var c=$("#mc").textContent;if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(c).then(function(){toast("Copied")},function(){toast("Press and hold the code to copy")})}else toast("Press and hold the code to copy")};
+$("#mcopy").onclick=function(){copyText($("#mc").textContent).then(function(ok){toast(ok?"Copied":"Press and hold the code to copy")})};
 async function auth(){
-  var b=$("#go");b.disabled=true;$("#msg").textContent="";
+  var b=$("#go");b.disabled=true;b.innerHTML='<span class="spin"></span>Please wait...';$("#msg").textContent="";
   try{
     var body={username:$("#u").value.trim(),password:$("#p").value};
     if(S.mode=="reset")body.code=$("#rc").value;
     var j=await api("/api/"+(S.mode=="login"?"login":S.mode=="reg"?"register":"reset"),{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
     $("#p").value="";
-    if(S.mode=="reg")showCode(j.recovery,"Save your recovery code","This is the only way to reset your password if you forget it. It is shown once, so copy it and keep it safe.",load);
+    if(S.mode=="reg")showCode(j.recovery,"Save your recovery code","This is the only way to reset your password if you forget it. It is shown once, so keep it safe.",function(){ldr(true);load()});
     else if(S.mode=="reset"){$("#rc").value="";showCode(j.recovery,"Password updated","Your old recovery code no longer works. Save this new one.",function(){setMode("login");toast("Now log in with your new password")})}
-    else load();
+    else{ldr(true);load()}
   }catch(e){$("#msg").textContent=e.message}
-  b.disabled=false;
+  b.disabled=false;b.textContent=S.mode=="login"?"Login":S.mode=="reg"?"Create account":"Reset password";
 }
 $("#go").onclick=auth;
 $("#key").onclick=function(){$("#kp").value="";$("#kmsg").textContent="";$("#kdl").hidden=false};
@@ -206,6 +245,7 @@ async function load(){
     $("#hi").textContent="Hi, "+j.username;
     render();
   }catch(e){$("#app").hidden=true;$("#login").hidden=false}
+  ldr(false);
 }
 function render(){
   var tot=0,c={all:S.files.length,img:0,vid:0,doc:0};
@@ -217,37 +257,63 @@ function render(){
   S.view=S.files.filter(function(f){return(S.filter=="all"||kind(f.mime)==S.filter)&&(!q||f.name.toLowerCase().indexOf(q)>=0)});
   $("#empty").hidden=S.view.length>0;
   $("#grid").innerHTML=S.view.map(function(f,i){
-    var k=kind(f.mime),src="/api/file/"+f.id,m;
-    if(k=="img")m='<img loading="lazy" alt="" src="'+src+'">';
+    var k=kind(f.mime),src="/api/file/"+f.id,m,fl=f.np>0;
+    if(fl)m='<div class="doc"><div class="fold">&#128193;</div></div><div class="pc">'+f.np+' parts</div>';
+    else if(k=="img")m='<img loading="lazy" alt="" src="'+src+'">';
     else if(k=="vid")m='<video muted playsinline preload="metadata" src="'+src+'#t=0.5"></video><div class="play">&#9654;</div>';
     else m='<div class="doc"><b>'+esc(ext(f.name))+"</b></div>";
-    return '<div class="tile" data-i="'+i+'">'+m+'<div class="cap"><b>'+esc(f.name)+"</b><span>"+sz(f.size)+"</span></div></div>";
+    return '<div class="tile'+(fl?" fld":k=="doc"?"":" sk")+'" data-i="'+i+'">'+m+'<div class="cap"><b>'+esc(f.name)+"</b><span>"+(fl?"Folder \u00b7 ":"")+sz(f.size)+"</span></div></div>";
   }).join("");
   document.querySelectorAll(".tile img,.tile video").forEach(function(el){el.addEventListener("error",function(){var d=document.createElement("div");d.className="doc";d.innerHTML="<b>"+esc(ext(S.view[el.parentNode.getAttribute("data-i")].name))+"</b>";el.parentNode.replaceChild(d,el)})});
+  document.querySelectorAll(".tile.sk").forEach(function(t){var el=t.querySelector("img,video");if(!el)return;var d=function(){t.classList.remove("sk")};el.addEventListener("load",d);el.addEventListener("loadeddata",d);el.addEventListener("error",d)});
 }
 $("#tabs").addEventListener("click",function(e){var k=e.target.getAttribute("data-k");if(k){S.filter=k;render()}});
 $("#q").addEventListener("input",function(){S.q=this.value;render()});
 $("#grid").addEventListener("click",function(e){var t=e.target.closest(".tile");if(t)openLb(+t.getAttribute("data-i"))});
 
-function openLb(i){
+function openLb(i,force){
   if(i<0||i>=S.view.length)return;
+  if(S.view[i].np>0&&!force){openFolder(i);return}
   S.cur=i;var f=S.view[i],k=kind(f.mime),src="/api/file/"+f.id,st=$("#lbst");
   $("#lb").hidden=false;document.body.style.overflow="hidden";
   $("#lbn").textContent=f.name;$("#lbs").textContent=sz(f.size)+" · "+(i+1)+"/"+S.view.length;
   $("#lbd").href=src+"?dl=1";
-  var h=k=="img"?'<img alt="" src="'+src+'">':k=="vid"?'<video src="'+src+'" controls autoplay playsinline></video>':'<div class="nope"><div class="doc" style="position:static;background:none"><b style="font-size:26px;color:#0b0b12;background:#ffd60a;border-radius:12px;padding:12px 14px;display:inline-block;transform:rotate(-6deg)">'+esc(ext(f.name))+'</b></div><p>No preview for this file. Tap Download.</p></div>';
-  st.innerHTML=h+'<button class="nav l" id="pv" type="button">&#8249;</button><button class="nav r" id="nx" type="button">&#8250;</button>';
+  var h=k=="img"?'<img alt="" src="'+src+'">':k=="vid"?'<video src="'+src+'" controls autoplay playsinline preload="metadata"></video>':'<div class="nope"><div class="doc" style="position:static;background:none"><b style="font-size:26px;color:#0b0b12;background:#ffd60a;border-radius:12px;padding:12px 14px;display:inline-block;transform:rotate(-6deg)">'+esc(ext(f.name))+'</b></div><p>No preview for this file. Tap Download.</p></div>';
+  st.innerHTML=h+(k=="doc"?"":'<div class="lsp" id="lsp"><span class="spin big"></span></div>')+'<button class="nav l" id="pv" type="button">&#8249;</button><button class="nav r" id="nx" type="button">&#8250;</button>';
   var m=st.querySelector("img,video");
-  if(m)m.addEventListener("error",function(){m.outerHTML='<div class="nope"><p>This file is over 20 MB, so it cannot be previewed.</p></div>'});
-  $("#pv").onclick=function(){openLb(S.cur-1)};$("#nx").onclick=function(){openLb(S.cur+1)};
+  if(m){var hide=function(){var l=$("#lsp");if(l)l.hidden=true};m.addEventListener("load",hide);m.addEventListener("loadeddata",hide);m.addEventListener("playing",hide);m.addEventListener("waiting",function(){var l=$("#lsp");if(l)l.hidden=false});m.addEventListener("error",function(){hide();m.outerHTML='<div class="nope"><p>Preview is not available for this file here. Tap Download to open it.</p></div>'})}
+  $("#pv").onclick=function(){openLb(S.cur-1,true)};$("#nx").onclick=function(){openLb(S.cur+1,true)};
 }
+async function openFolder(i){
+  var f=S.view[i];S.fcur=i;
+  $("#fn").textContent=f.name;$("#fs").textContent=f.np+" parts \u00b7 "+sz(f.size);
+  $("#ffull").href="/api/file/"+f.id+"?dl=1";
+  $("#plist").innerHTML='<p class="sub">Loading...</p>';$("#fdl").hidden=false;
+  try{
+    var j=await api("/api/file/"+f.id+"/parts");
+    $("#plist").innerHTML=j.parts.map(function(q){return '<div class="prow"><span>Part '+q.n+'</span><span class="mut">'+sz(q.size)+'</span><a class="btn sm ghost" href="/api/file/'+f.id+'/part/'+q.n+'">Download</a></div>'}).join("");
+  }catch(e){$("#plist").textContent=e.message}
+}
+function dlAll(id,n){
+  var k=1;
+  (function next(){
+    if(k>n){toast("All "+n+" parts requested");return}
+    toast("Downloading part "+k+" of "+n);
+    var a=document.createElement("a");a.href="/api/file/"+id+"/part/"+k;a.download="";document.body.appendChild(a);a.click();document.body.removeChild(a);
+    k++;setTimeout(next,1500);
+  })();
+}
+$("#fx").onclick=function(){$("#fdl").hidden=true};
+$("#fopen").onclick=function(){$("#fdl").hidden=true;openLb(S.fcur,true)};
+$("#fall").onclick=function(){var f=S.view[S.fcur];if(f)dlAll(f.id,f.np)};
+$("#fdel").onclick=async function(){var f=S.view[S.fcur];if(!f||!confirm("Delete this file?"))return;try{await api("/api/file/"+f.id,{method:"DELETE"});$("#fdl").hidden=true;toast("Deleted");load()}catch(e){toast(e.message)}};
 function closeLb(){$("#lb").hidden=true;$("#lbst").innerHTML="";document.body.style.overflow=""}
 $("#lbc").onclick=closeLb;
 $("#lbx").onclick=async function(){
   var f=S.view[S.cur];if(!f||!confirm("Delete this file?"))return;
   try{await api("/api/file/"+f.id,{method:"DELETE"});closeLb();toast("Deleted");load()}catch(e){toast(e.message)}
 };
-document.addEventListener("keydown",function(e){if($("#lb").hidden)return;if(e.key=="Escape")closeLb();if(e.key=="ArrowLeft")openLb(S.cur-1);if(e.key=="ArrowRight")openLb(S.cur+1)});
+document.addEventListener("keydown",function(e){if($("#lb").hidden)return;if(e.key=="Escape")closeLb();if(e.key=="ArrowLeft")openLb(S.cur-1,true);if(e.key=="ArrowRight")openLb(S.cur+1,true)});
 
 var CH=18*1024*1024,MAXF=150*1024*1024;
 function post(url,fd,onp){return new Promise(function(res){var x=new XMLHttpRequest();x.open("POST",url);x.upload.onprogress=function(e){if(e.lengthComputable)onp(e.loaded)};x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}res({ok:x.status<300,err:j.error||"Error"})};x.onerror=function(){res({ok:false,err:"Network error"})};x.send(fd)})}
