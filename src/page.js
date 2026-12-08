@@ -3,6 +3,9 @@ export const PAGE = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#07070b">
 <title>My Drive</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <link rel="stylesheet" href="/intro.css">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/intro.js" defer></script>
@@ -186,6 +189,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;ba
 <div class="toast" id="toast" hidden></div>
 
 <script>
+if("serviceWorker" in navigator)window.addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){})});
 var tg=window.Telegram&&window.Telegram.WebApp;
 try{tg.ready();tg.expand();tg.setHeaderColor("#07070b");tg.setBackgroundColor("#07070b")}catch(e){}
 var $=function(s){return document.querySelector(s)};
@@ -316,7 +320,7 @@ $("#lbx").onclick=async function(){
 document.addEventListener("keydown",function(e){if($("#lb").hidden)return;if(e.key=="Escape")closeLb();if(e.key=="ArrowLeft")openLb(S.cur-1,true);if(e.key=="ArrowRight")openLb(S.cur+1,true)});
 
 var CH=18*1024*1024,MAXF=150*1024*1024;
-function post(url,fd,onp){return new Promise(function(res){var x=new XMLHttpRequest();x.open("POST",url);x.upload.onprogress=function(e){if(e.lengthComputable)onp(e.loaded)};x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}res({ok:x.status<300,err:j.error||"Error"})};x.onerror=function(){res({ok:false,err:"Network error"})};x.send(fd)})}
+function post(url,fd,onp){return new Promise(function(res){var x=new XMLHttpRequest();x.open("POST",url);x.upload.onprogress=function(e){if(e.lengthComputable)onp(e.loaded)};x.onload=function(){var j={};try{j=JSON.parse(x.responseText)}catch(e){}res({ok:x.status<300,err:j.error||("HTTP "+x.status+" "+String(x.responseText||"").replace(/<[^>]*>/g," ").replace(/ +/g," ").trim().slice(0,90))})};x.onerror=function(){res({ok:false,err:"Network error"})};x.send(fd)})}
 async function up(f,row){
   function pct(v){row.fl.style.width=Math.min(100,v/f.size*100)+"%"}
   var r,fd;

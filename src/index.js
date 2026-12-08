@@ -1,4 +1,5 @@
 import { PAGE } from "./page.js";
+import { ICON_192, ICON_512, MANIFEST, SW_JS } from "./pwa-assets.js";
 import { INTRO_CSS, INTRO_JS } from "./intro-assets.js";
 
 const MAX_SIZE = 50 * 1024 * 1024; // Telegram bot upload limit
@@ -118,10 +119,18 @@ async function makeRecovery(env, userId, salt) {
   return code;
 }
 
-export default {
+const worker = {
   async fetch(req, env) {
     const url = new URL(req.url);
     const path = url.pathname;
+
+    // ---------- App (PWA) files ----------
+    if (path === "/manifest.webmanifest") return new Response(MANIFEST, { headers: { "content-type": "application/manifest+json" } });
+    if (path === "/sw.js") return new Response(SW_JS, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-cache" } });
+    if (path === "/icon-192.png" || path === "/icon-512.png") {
+      const bin = Uint8Array.from(atob(path === "/icon-192.png" ? ICON_192 : ICON_512), (c) => c.charCodeAt(0));
+      return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
+    }
 
     // ---------- Intro animation files ----------
     if (path === "/intro.css") return new Response(INTRO_CSS, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=300" } });
@@ -363,5 +372,15 @@ export default {
     }
 
     return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+  },
+};
+
+export default {
+  async fetch(req, env) {
+    try {
+      return await worker.fetch(req, env);
+    } catch (e) {
+      return json({ error: "Server error: " + ((e && e.message) || e) }, 500);
+    }
   },
 };
