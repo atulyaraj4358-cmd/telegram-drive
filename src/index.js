@@ -348,8 +348,10 @@ const worker = {
           }
         }
         const disp = url.searchParams.get("dl") ? "attachment" : "inline";
+        const ctype = !url.searchParams.get("dl") && /^(text\/html|application\/xhtml)/i.test(f.mime) ? "text/plain; charset=utf-8" : f.mime;
         const headers = {
-          "content-type": f.mime,
+          "x-content-type-options": "nosniff",
+          "content-type": ctype,
           "content-disposition": `${disp}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
           "accept-ranges": "bytes",
           "content-length": String(end - start + 1),
