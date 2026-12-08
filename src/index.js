@@ -98,6 +98,9 @@ async function ensureParts(env) {
   }
 }
 
+// Telegram may label a document as audio/video; take whichever file object it returned
+const fileOf = (r) => (r && (r.document || r.audio || r.video || r.animation || r.voice || r.video_note)) || null;
+
 const REC_SQL = "CREATE TABLE IF NOT EXISTS recovery (user_id INTEGER PRIMARY KEY, hash TEXT NOT NULL)";
 let recReady = false;
 async function ensureRec(env) {
@@ -240,7 +243,8 @@ const worker = {
         const r = await tg(env, "sendDocument", fd);
         const data = await r.json();
         if (!data.ok) return json({ error: "Telegram error: " + data.description }, 502);
-        const d = data.result.document;
+        const d = fileOf(data.result);
+        if (!d) return json({ error: "Telegram did not return a file" }, 502);
         await env.DB.prepare(
           "INSERT INTO files (user_id, file_id, name, size, mime, created) VALUES (?, ?, ?, ?, ?, ?)"
         ).bind(user.id, d.file_id, file.name, file.size, file.type || "application/octet-stream", Date.now()).run();
@@ -282,8 +286,10 @@ const worker = {
         if (thread) fd.append("message_thread_id", String(thread));
         const data = await (await tg(env, "sendDocument", fd)).json();
         if (!data.ok) return json({ error: "Telegram error: " + data.description }, 502);
+        const pf = fileOf(data.result);
+        if (!pf) return json({ error: "Telegram did not return a file" }, 502);
         await env.DB.prepare("INSERT OR REPLACE INTO parts (upload_id, user_id, idx, file_id, size) VALUES (?, ?, ?, ?, ?)")
-          .bind(uid, user.id, idx, data.result.document.file_id, file.size).run();
+          .bind(uid, user.id, idx, pf.file_id, file.size).run();
         if (idx === total - 1) {
           const agg = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(size) AS s FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0").bind(uid, user.id).first();
           if (agg.n !== total) return json({ error: "Some parts are missing, please upload again" }, 400);
