@@ -1,5 +1,6 @@
 import { PAGE } from "./page.js";
 import { ICON_192, ICON_512, MANIFEST, SW_JS } from "./pwa-assets.js";
+import { VIEWER_JS } from "./viewer-assets.js";
 import { INTRO_CSS, INTRO_JS } from "./intro-assets.js";
 
 const MAX_SIZE = 50 * 1024 * 1024; // Telegram bot upload limit
@@ -133,6 +134,90 @@ async function makeRecovery(env, userId, salt) {
   return code;
 }
 
+let schemaReady = false;
+async function ensureSchema(env) {
+  if (schemaReady) return;
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS folders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, parent_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, created INTEGER NOT NULL)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS shares (token TEXT PRIMARY KEY, file_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created INTEGER NOT NULL)"),
+  ]);
+  const cols = ((await env.DB.prepare("PRAGMA table_info(files)").all()).results || []).map((r) => r.name);
+  if (!cols.includes("folder_id")) await env.DB.prepare("ALTER TABLE files ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 0").run();
+  if (!cols.includes("deleted")) await env.DB.prepare("ALTER TABLE files ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0").run();
+  if (!cols.includes("deleted_at")) await env.DB.prepare("ALTER TABLE files ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0").run();
+  schemaReady = true;
+}
+const NP_SQL = "CASE WHEN file_id LIKE 'parts:%' THEN (SELECT COUNT(*) FROM parts WHERE parts.upload_id = substr(files.file_id, 7) AND parts.idx >= 0) ELSE 0 END AS np";
+const ids = (a) => (Array.isArray(a) ? a : []).map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n)).slice(0, 500);
+const qs = (a) => a.map(() => "?").join(",");
+async function folderOf(env, uid, v) {
+  const id = parseInt(v, 10);
+  if (!id) return 0;
+  const f = await env.DB.prepare("SELECT id FROM folders WHERE id = ? AND user_id = ?").bind(id, uid).first();
+  return f ? f.id : 0;
+}
+async function descendants(env, uid, root) {
+  const all = (await env.DB.prepare("SELECT id, parent_id FROM folders WHERE user_id = ?").bind(uid).all()).results;
+  const out = [root];
+  for (let i = 0; i < out.length; i++) for (const f of all) if (f.parent_id === out[i] && !out.includes(f.id)) out.push(f.id);
+  return out;
+}
+async function purgeFiles(env, uid, list) {
+  if (!list.length) return;
+  await ensureParts(env);
+  const rows = (await env.DB.prepare(`SELECT id, file_id FROM files WHERE user_id = ? AND id IN (${qs(list)})`).bind(uid, ...list).all()).results;
+  for (const r of rows) {
+    if (r.file_id.startsWith("parts:")) await env.DB.prepare("DELETE FROM parts WHERE upload_id = ? AND user_id = ?").bind(r.file_id.slice(6), uid).run();
+  }
+  await env.DB.prepare(`DELETE FROM shares WHERE file_id IN (${qs(list)})`).bind(...list).run();
+  await env.DB.prepare(`DELETE FROM files WHERE user_id = ? AND id IN (${qs(list)})`).bind(uid, ...list).run();
+}
+
+async function serveFile(req, env, url, f) {
+  await ensureParts(env);
+  let segs;
+  if (f.file_id.startsWith("parts:")) {
+    const { results } = await env.DB.prepare("SELECT file_id, size FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0 ORDER BY idx")
+      .bind(f.file_id.slice(6), f.user_id).all();
+    segs = results;
+  } else segs = [{ file_id: f.file_id, size: f.size }];
+  if (!segs.length || segs.some((x) => x.size > CHUNK)) return json({ error: "This file is over 20 MB, so it cannot be fetched back" }, 413);
+  const total = segs.reduce((n, x) => n + x.size, 0);
+  let start = 0, end = total - 1, partial = false;
+  const rg = req.headers.get("range");
+  if (rg) {
+    const mm = /^bytes=(\d*)-(\d*)$/.exec(rg.trim());
+    if (mm && (mm[1] || mm[2])) {
+      if (mm[1] === "") start = Math.max(0, total - parseInt(mm[2], 10));
+      else { start = parseInt(mm[1], 10); if (mm[2]) end = Math.min(end, parseInt(mm[2], 10)); }
+      if (start > end || start >= total) return new Response(null, { status: 416, headers: { "content-range": "bytes */" + total } });
+      partial = true;
+    }
+  }
+  if (segs.length > MAX_STREAM_PARTS) {
+    if (!rg) return json({ error: "This file is too large for one download. Use Download all parts." }, 413);
+    let pos = 0, cnt = 0;
+    for (const sg of segs) {
+      const sEnd = pos + sg.size - 1;
+      if (sEnd >= start && ++cnt === MAX_STREAM_PARTS) { end = Math.min(end, sEnd); break; }
+      pos += sg.size;
+    }
+    partial = true;
+  }
+  const disp = url.searchParams.get("dl") ? "attachment" : "inline";
+  const ctype = !url.searchParams.get("dl") && /^(text\/html|application\/xhtml)/i.test(f.mime) ? "text/plain; charset=utf-8" : f.mime;
+  const headers = {
+    "x-content-type-options": "nosniff",
+    "content-type": ctype,
+    "content-disposition": `${disp}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+    "accept-ranges": "bytes",
+    "content-length": String(end - start + 1),
+    "cache-control": "private, max-age=3600",
+  };
+  if (partial) headers["content-range"] = `bytes ${start}-${end}/${total}`;
+  return new Response(streamRange(env, segs, start, end), { status: partial ? 206 : 200, headers });
+}
+
 const worker = {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -144,6 +229,18 @@ const worker = {
     if (path === "/icon-192.png" || path === "/icon-512.png") {
       const bin = Uint8Array.from(atob(path === "/icon-192.png" ? ICON_192 : ICON_512), (c) => c.charCodeAt(0));
       return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
+    }
+
+    if (path === "/viewer.js") return new Response(VIEWER_JS, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "public, max-age=300" } });
+    // ---------- Public share links ----------
+    const sm = path.match(/^\/s\/([A-Za-z0-9]{10,40})$/);
+    if (sm) {
+      await ensureSchema(env);
+      const sf = await env.DB.prepare("SELECT files.* FROM shares JOIN files ON files.id = shares.file_id WHERE shares.token = ? AND files.deleted = 0").bind(sm[1]).first();
+      if (!sf) return new Response("This link was not found or has been removed.", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+      const sr = await serveFile(req, env, url, sf);
+      sr.headers.set("x-robots-tag", "noindex");
+      return sr;
     }
 
     // ---------- Intro animation files ----------
@@ -233,18 +330,113 @@ const worker = {
     if (path.startsWith("/api/")) {
       const user = await currentUser(req, env);
       if (!user) return json({ error: "Please log in" }, 401);
+      await ensureSchema(env);
 
       if (path === "/api/files" && req.method === "GET") {
         await ensureParts(env);
-        const { results } = await env.DB.prepare(
-          "SELECT id, name, size, mime, CASE WHEN file_id LIKE 'parts:%' THEN (SELECT COUNT(*) FROM parts WHERE parts.upload_id = substr(files.file_id, 7) AND parts.idx >= 0) ELSE 0 END AS np FROM files WHERE user_id = ? ORDER BY id DESC"
-        ).bind(user.id).all();
-        return json({ username: user.username, files: results });
+        const files = (await env.DB.prepare(
+          `SELECT id, name, size, mime, folder_id, created, ${NP_SQL}, (SELECT token FROM shares WHERE shares.file_id = files.id) AS sh FROM files WHERE user_id = ? AND deleted = 0 ORDER BY id DESC`
+        ).bind(user.id).all()).results;
+        const folders = (await env.DB.prepare("SELECT id, parent_id, name FROM folders WHERE user_id = ? ORDER BY name COLLATE NOCASE").bind(user.id).all()).results;
+        const used = (await env.DB.prepare("SELECT COALESCE(SUM(size), 0) AS s FROM files WHERE user_id = ?").bind(user.id).first()).s;
+        return json({ username: user.username, files, folders, used, quota: (parseFloat(env.QUOTA_GB) || 10) * 1073741824 });
+      }
+
+      if (path === "/api/trash" && req.method === "GET") {
+        await ensureParts(env);
+        const old = (await env.DB.prepare("SELECT id FROM files WHERE user_id = ? AND deleted = 1 AND deleted_at > 0 AND deleted_at < ?").bind(user.id, Date.now() - 30 * 86400000).all()).results.map((r) => r.id);
+        await purgeFiles(env, user.id, old);
+        const files = (await env.DB.prepare(
+          `SELECT id, name, size, mime, deleted_at, ${NP_SQL} FROM files WHERE user_id = ? AND deleted = 1 ORDER BY deleted_at DESC`
+        ).bind(user.id).all()).results;
+        return json({ files });
+      }
+
+      if (path === "/api/folder" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const name = String(b.name || "").trim().slice(0, 60);
+        if (!name) return json({ error: "Enter a folder name" }, 400);
+        const parent = await folderOf(env, user.id, b.parent);
+        const r = await env.DB.prepare("INSERT INTO folders (user_id, parent_id, name, created) VALUES (?, ?, ?, ?)").bind(user.id, parent, name, Date.now()).run();
+        return json({ ok: true, id: r.meta.last_row_id });
+      }
+      if (path === "/api/folder/rename" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const name = String(b.name || "").trim().slice(0, 60);
+        if (!name) return json({ error: "Enter a folder name" }, 400);
+        await env.DB.prepare("UPDATE folders SET name = ? WHERE id = ? AND user_id = ?").bind(name, parseInt(b.id, 10), user.id).run();
+        return json({ ok: true });
+      }
+      if (path === "/api/folder/delete" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const id = await folderOf(env, user.id, b.id);
+        if (!id) return json({ error: "Folder not found" }, 404);
+        const all = await descendants(env, user.id, id);
+        await env.DB.prepare(`UPDATE files SET deleted = 1, deleted_at = ?, folder_id = 0 WHERE user_id = ? AND deleted = 0 AND folder_id IN (${qs(all)})`).bind(Date.now(), user.id, ...all).run();
+        await env.DB.prepare(`DELETE FROM folders WHERE user_id = ? AND id IN (${qs(all)})`).bind(user.id, ...all).run();
+        return json({ ok: true });
+      }
+      if (path === "/api/move" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const to = await folderOf(env, user.id, b.to);
+        const fl = ids(b.files), dl = ids(b.folders);
+        if (fl.length) await env.DB.prepare(`UPDATE files SET folder_id = ? WHERE user_id = ? AND id IN (${qs(fl)})`).bind(to, user.id, ...fl).run();
+        for (const d of dl) {
+          const sub = await descendants(env, user.id, d);
+          if (d === to || sub.includes(to)) return json({ error: "You cannot move a folder into itself" }, 400);
+          await env.DB.prepare("UPDATE folders SET parent_id = ? WHERE id = ? AND user_id = ?").bind(to, d, user.id).run();
+        }
+        return json({ ok: true });
+      }
+      if (path === "/api/trash/add" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const fl = ids(b.ids);
+        if (fl.length) {
+          await env.DB.prepare(`UPDATE files SET deleted = 1, deleted_at = ? WHERE user_id = ? AND id IN (${qs(fl)})`).bind(Date.now(), user.id, ...fl).run();
+          await env.DB.prepare(`DELETE FROM shares WHERE user_id = ? AND file_id IN (${qs(fl)})`).bind(user.id, ...fl).run();
+        }
+        return json({ ok: true });
+      }
+      if (path === "/api/restore" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const fl = ids(b.ids);
+        if (fl.length) await env.DB.prepare(
+          `UPDATE files SET deleted = 0, deleted_at = 0, folder_id = CASE WHEN folder_id IN (SELECT id FROM folders WHERE user_id = ?) THEN folder_id ELSE 0 END WHERE user_id = ? AND id IN (${qs(fl)})`
+        ).bind(user.id, user.id, ...fl).run();
+        return json({ ok: true });
+      }
+      if (path === "/api/purge" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        let fl = ids(b.ids);
+        if (b.all) fl = (await env.DB.prepare("SELECT id FROM files WHERE user_id = ? AND deleted = 1").bind(user.id).all()).results.map((r) => r.id);
+        else fl = (await env.DB.prepare(`SELECT id FROM files WHERE user_id = ? AND deleted = 1 AND id IN (${qs(fl.length ? fl : [0])})`).bind(user.id, ...(fl.length ? fl : [0])).all()).results.map((r) => r.id);
+        await purgeFiles(env, user.id, fl);
+        return json({ ok: true });
+      }
+      if (path === "/api/share" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const f = await env.DB.prepare("SELECT id FROM files WHERE id = ? AND user_id = ? AND deleted = 0").bind(parseInt(b.id, 10), user.id).first();
+        if (!f) return json({ error: "File not found" }, 404);
+        let t = await env.DB.prepare("SELECT token FROM shares WHERE file_id = ?").bind(f.id).first();
+        if (!t) {
+          const A = "abcdefghijkmnpqrstuvwxyz23456789", rb = crypto.getRandomValues(new Uint8Array(22));
+          let token = "";
+          for (const x of rb) token += A[x % 32];
+          await env.DB.prepare("INSERT INTO shares (token, file_id, user_id, created) VALUES (?, ?, ?, ?)").bind(token, f.id, user.id, Date.now()).run();
+          t = { token };
+        }
+        return json({ ok: true, token: t.token });
+      }
+      if (path === "/api/unshare" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        await env.DB.prepare("DELETE FROM shares WHERE file_id = ? AND user_id = ?").bind(parseInt(b.id, 10), user.id).run();
+        return json({ ok: true });
       }
 
       if (path === "/api/upload" && req.method === "POST") {
         const form = await req.formData();
         const file = form.get("file");
+        const fid = await folderOf(env, user.id, form.get("folder"));
         if (!file || typeof file === "string") return json({ error: "No file received" }, 400);
         if (file.size > MAX_SIZE) return json({ error: "File is larger than 50 MB" }, 400);
         const fd = new FormData();
@@ -257,8 +449,8 @@ const worker = {
         const d = fileOf(data.result);
         if (!d) return json({ error: "Telegram did not return a file" }, 502);
         await env.DB.prepare(
-          "INSERT INTO files (user_id, file_id, name, size, mime, created) VALUES (?, ?, ?, ?, ?, ?)"
-        ).bind(user.id, d.file_id, file.name, file.size, file.type || "application/octet-stream", Date.now()).run();
+          "INSERT INTO files (user_id, file_id, name, size, mime, created, folder_id) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        ).bind(user.id, d.file_id, file.name, file.size, file.type || "application/octet-stream", Date.now(), fid).run();
         return json({ ok: true });
       }
 
@@ -305,8 +497,8 @@ const worker = {
           const agg = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(size) AS s FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0").bind(uid, user.id).first();
           if (agg.n !== total) return json({ error: "Some parts are missing, please upload again" }, 400);
           if (agg.s > MAX_TOTAL) return json({ error: "File is larger than 2 GB" }, 400);
-          await env.DB.prepare("INSERT INTO files (user_id, file_id, name, size, mime, created) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(user.id, "parts:" + uid, name, agg.s, mime, Date.now()).run();
+          await env.DB.prepare("INSERT INTO files (user_id, file_id, name, size, mime, created, folder_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(user.id, "parts:" + uid, name, agg.s, mime, Date.now(), await folderOf(env, user.id, form.get("folder"))).run();
         }
         return json({ ok: true });
       }
@@ -338,57 +530,12 @@ const worker = {
       if (m && req.method === "GET") {
         const f = await env.DB.prepare("SELECT * FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).first();
         if (!f) return json({ error: "Not found" }, 404);
-        let segs;
-        if (f.file_id.startsWith("parts:")) {
-          await ensureParts(env);
-          const { results } = await env.DB.prepare("SELECT file_id, size FROM parts WHERE upload_id = ? AND user_id = ? AND idx >= 0 ORDER BY idx")
-            .bind(f.file_id.slice(6), user.id).all();
-          segs = results;
-        } else segs = [{ file_id: f.file_id, size: f.size }];
-        if (!segs.length || segs.some((x) => x.size > CHUNK)) return json({ error: "This file is over 20 MB, so it cannot be fetched back" }, 413);
-        const total = segs.reduce((n, x) => n + x.size, 0);
-        let start = 0, end = total - 1, partial = false;
-        const rg = req.headers.get("range");
-        if (rg) {
-          const mm = /^bytes=(\d*)-(\d*)$/.exec(rg.trim());
-          if (mm && (mm[1] || mm[2])) {
-            if (mm[1] === "") start = Math.max(0, total - parseInt(mm[2], 10));
-            else { start = parseInt(mm[1], 10); if (mm[2]) end = Math.min(end, parseInt(mm[2], 10)); }
-            if (start > end || start >= total) return new Response(null, { status: 416, headers: { "content-range": "bytes */" + total } });
-            partial = true;
-          }
-        }
-        if (segs.length > MAX_STREAM_PARTS) {
-          if (!rg) return json({ error: "This file is too large for one download. Use Download all parts." }, 413);
-          let pos = 0, cnt = 0;
-          for (const sg of segs) {
-            const sEnd = pos + sg.size - 1;
-            if (sEnd >= start && ++cnt === MAX_STREAM_PARTS) { end = Math.min(end, sEnd); break; }
-            pos += sg.size;
-          }
-          partial = true;
-        }
-        const disp = url.searchParams.get("dl") ? "attachment" : "inline";
-        const ctype = !url.searchParams.get("dl") && /^(text\/html|application\/xhtml)/i.test(f.mime) ? "text/plain; charset=utf-8" : f.mime;
-        const headers = {
-          "x-content-type-options": "nosniff",
-          "content-type": ctype,
-          "content-disposition": `${disp}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-          "accept-ranges": "bytes",
-          "content-length": String(end - start + 1),
-          "cache-control": "private, max-age=3600",
-        };
-        if (partial) headers["content-range"] = `bytes ${start}-${end}/${total}`;
-        return new Response(streamRange(env, segs, start, end), { status: partial ? 206 : 200, headers });
+        return serveFile(req, env, url, f);
       }
 
       if (m && req.method === "DELETE") {
-        const gone = await env.DB.prepare("SELECT file_id FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).first();
-        if (gone && gone.file_id.startsWith("parts:")) {
-          await ensureParts(env);
-          await env.DB.prepare("DELETE FROM parts WHERE upload_id = ? AND user_id = ?").bind(gone.file_id.slice(6), user.id).run();
-        }
-        await env.DB.prepare("DELETE FROM files WHERE id = ? AND user_id = ?").bind(m[1], user.id).run();
+        await env.DB.prepare("UPDATE files SET deleted = 1, deleted_at = ? WHERE id = ? AND user_id = ?").bind(Date.now(), m[1], user.id).run();
+        await env.DB.prepare("DELETE FROM shares WHERE file_id = ? AND user_id = ?").bind(m[1], user.id).run();
         return json({ ok: true });
       }
       if (path === "/api/recovery" && req.method === "POST") {

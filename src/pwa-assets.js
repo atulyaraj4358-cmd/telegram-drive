@@ -19,10 +19,35 @@ export const MANIFEST = JSON.stringify({
   ],
 });
 
-export const SW_JS = `self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
-self.addEventListener("fetch", (e) => {
-  if (e.request.method !== "GET") return;
-  e.respondWith(fetch(e.request).catch(() => e.request.mode === "navigate" ? new Response("You are offline", { headers: { "content-type": "text/plain" } }) : Response.error()));
+export const SW_JS = `var V = "drive-v2", SHELL = ["/", "/intro.css", "/intro.js", "/viewer.js?v=1", "/manifest.webmanifest", "/icon-192.png"];
+self.addEventListener("install", function (e) {
+  e.waitUntil(caches.open(V).then(function (c) { return c.addAll(SHELL); }).then(function () { return self.skipWaiting(); }));
+});
+self.addEventListener("activate", function (e) {
+  e.waitUntil(caches.keys().then(function (ks) {
+    return Promise.all(ks.filter(function (k) { return k !== V; }).map(function (k) { return caches.delete(k); }));
+  }).then(function () { return self.clients.claim(); }));
+});
+self.addEventListener("fetch", function (e) {
+  var r = e.request, u = new URL(r.url);
+  if (r.method !== "GET" || u.origin !== location.origin) return;
+  if (u.pathname.indexOf("/api/") === 0 || u.pathname.indexOf("/s/") === 0 || u.pathname === "/setup" || u.pathname.indexOf("/webhook") === 0) return;
+  if (r.mode === "navigate") {
+    e.respondWith(fetch(r).then(function (res) {
+      var cp = res.clone();
+      caches.open(V).then(function (c) { c.put("/", cp); });
+      return res;
+    }).catch(function () {
+      return caches.match("/").then(function (m) { return m || new Response("You are offline", { headers: { "content-type": "text/plain" } }); });
+    }));
+    return;
+  }
+  e.respondWith(caches.match(r).then(function (m) {
+    var net = fetch(r).then(function (res) {
+      if (res.ok) { var cp = res.clone(); caches.open(V).then(function (c) { c.put(r, cp); }); }
+      return res;
+    }).catch(function () { return m; });
+    return m || net;
+  }));
 });
 `;
