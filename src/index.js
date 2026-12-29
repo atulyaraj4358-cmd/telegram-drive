@@ -145,8 +145,27 @@ async function ensureSchema(env) {
   if (!cols.includes("folder_id")) await env.DB.prepare("ALTER TABLE files ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("deleted")) await env.DB.prepare("ALTER TABLE files ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("deleted_at")) await env.DB.prepare("ALTER TABLE files ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0").run();
+  const ucols = ((await env.DB.prepare("PRAGMA table_info(users)").all()).results || []).map((r) => r.name);
+  for (const [n, d] of [["nickname", "TEXT NOT NULL DEFAULT ''"], ["bio", "TEXT NOT NULL DEFAULT ''"], ["avatar", "TEXT NOT NULL DEFAULT ''"], ["hide_online", "INTEGER NOT NULL DEFAULT 0"], ["no_dm", "INTEGER NOT NULL DEFAULT 0"], ["last_seen", "INTEGER NOT NULL DEFAULT 0"]]) {
+    if (!ucols.includes(n)) await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${n} ${d}`).run();
+  }
   schemaReady = true;
 }
+const cleanUser = (v) => String(v || "").toLowerCase().trim().split(/\s+/).join("_").replace(/[^a-z0-9_]/g, "").slice(0, 20);
+async function suggestNames(env, name) {
+  const words = String(name || "").toLowerCase().split(/\s+/).map((w) => w.replace(/[^a-z0-9]/g, "")).filter(Boolean);
+  if (!words.length) return [];
+  const first = words[0], all = words.join("_"), r2 = () => String(10 + Math.floor(Math.random() * 90));
+  const cands = [all, "the_" + first, first + "_x", "its_" + first, first + "_" + r2(), all + "_" + r2(), first + "_official"]
+    .map((c) => c.slice(0, 20)).filter((c, i, a) => /^[a-z0-9_]{3,20}$/.test(c) && a.indexOf(c) === i);
+  if (!cands.length) return [];
+  const taken = (await env.DB.prepare(`SELECT username FROM users WHERE username IN (${qs(cands)})`).bind(...cands).all()).results.map((r) => r.username);
+  return cands.filter((c) => !taken.includes(c)).slice(0, 4);
+}
+const profileOf = (u, env) => ({
+  id: u.id, username: u.username, nickname: u.nickname || u.username, bio: u.bio || "", avatar: !!u.avatar,
+  hide_online: u.hide_online, no_dm: u.no_dm, admin: (env.ADMIN_USERNAME || "").trim().toLowerCase() === u.username,
+});
 const NP_SQL = "CASE WHEN file_id LIKE 'parts:%' THEN (SELECT COUNT(*) FROM parts WHERE parts.upload_id = substr(files.file_id, 7) AND parts.idx >= 0) ELSE 0 END AS np";
 const ids = (a) => (Array.isArray(a) ? a : []).map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n)).slice(0, 500);
 const qs = (a) => a.map(() => "?").join(",");
@@ -280,16 +299,23 @@ const worker = {
     }
 
     // ---------- Auth ----------
+    if (path === "/api/suggest" && req.method === "POST") {
+      await ensureSchema(env);
+      const b = await req.json().catch(() => ({}));
+      return json({ names: await suggestNames(env, b.name) });
+    }
+
     if (path === "/api/register" && req.method === "POST") {
-      const { username, password } = await req.json().catch(() => ({}));
+      await ensureSchema(env);
+      const { username, password, nickname } = await req.json().catch(() => ({}));
       if (!/^[a-zA-Z0-9_]{3,20}$/.test(username || "")) return json({ error: "Username must be 3-20 letters, numbers or _" }, 400);
       if (!password || password.length < 6) return json({ error: "Password must be at least 6 characters" }, 400);
       const exists = await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(username.toLowerCase()).first();
       if (exists) return json({ error: "This username is already taken" }, 409);
       const salt = crypto.randomUUID();
       const hash = await hashPw(password, salt);
-      const res = await env.DB.prepare("INSERT INTO users (username, salt, hash) VALUES (?, ?, ?)")
-        .bind(username.toLowerCase(), salt, hash).run();
+      const res = await env.DB.prepare("INSERT INTO users (username, salt, hash, nickname) VALUES (?, ?, ?, ?)")
+        .bind(username.toLowerCase(), salt, hash, String(nickname || "").trim().slice(0, 30)).run();
       const cookie = await startSession(env, res.meta.last_row_id);
       const recovery = await makeRecovery(env, res.meta.last_row_id, salt);
       return json({ ok: true, recovery }, 200, { "set-cookie": cookie });
@@ -537,6 +563,55 @@ const worker = {
         await env.DB.prepare("UPDATE files SET deleted = 1, deleted_at = ? WHERE id = ? AND user_id = ?").bind(Date.now(), m[1], user.id).run();
         await env.DB.prepare("DELETE FROM shares WHERE file_id = ? AND user_id = ?").bind(m[1], user.id).run();
         return json({ ok: true });
+      }
+      if (path === "/api/me" && req.method === "GET") {
+        const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
+        return json(profileOf(u, env));
+      }
+      if (path === "/api/me" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        if (typeof b.nickname === "string") {
+          const n = b.nickname.trim().slice(0, 30);
+          if (!n) return json({ error: "Name cannot be empty" }, 400);
+          await env.DB.prepare("UPDATE users SET nickname = ? WHERE id = ?").bind(n, user.id).run();
+        }
+        if (typeof b.bio === "string") await env.DB.prepare("UPDATE users SET bio = ? WHERE id = ?").bind(b.bio.trim().slice(0, 120), user.id).run();
+        if (b.hide_online !== undefined) await env.DB.prepare("UPDATE users SET hide_online = ? WHERE id = ?").bind(b.hide_online ? 1 : 0, user.id).run();
+        if (b.no_dm !== undefined) await env.DB.prepare("UPDATE users SET no_dm = ? WHERE id = ?").bind(b.no_dm ? 1 : 0, user.id).run();
+        return json(profileOf(await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first(), env));
+      }
+      if (path === "/api/username" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const nu = String(b.username || "").toLowerCase();
+        if (!/^[a-z0-9_]{3,20}$/.test(nu)) return json({ error: "Username must be 3-20 letters, numbers or _" }, 400);
+        const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
+        if ((await hashPw(b.password || "", u.salt)) !== u.hash) return json({ error: "Wrong password" }, 401);
+        if (nu !== u.username && (await env.DB.prepare("SELECT id FROM users WHERE username = ?").bind(nu).first())) return json({ error: "This username is already taken" }, 409);
+        await env.DB.prepare("UPDATE users SET username = ? WHERE id = ?").bind(nu, user.id).run();
+        return json(profileOf(await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first(), env));
+      }
+      if (path === "/api/avatar" && req.method === "POST") {
+        const form = await req.formData();
+        const file = form.get("file");
+        if (!file || typeof file === "string" || file.size > 3 * 1024 * 1024) return json({ error: "Photo must be under 3 MB" }, 400);
+        const fd = new FormData();
+        fd.append("chat_id", env.CHANNEL_ID);
+        fd.append("document", file, "avatar.jpg");
+        fd.append("caption", "avatar:" + user.username);
+        const data = await sendDoc(env, fd);
+        const pf = data.ok ? fileOf(data.result) : null;
+        if (!pf) return json({ error: "Telegram error: " + (data.description || "no file") }, 502);
+        await env.DB.prepare("UPDATE users SET avatar = ? WHERE id = ?").bind(pf.file_id, user.id).run();
+        return json({ ok: true });
+      }
+      const am = path.match(/^\/api\/avatar\/(\d+)$/);
+      if (am && req.method === "GET") {
+        const u = await env.DB.prepare("SELECT avatar FROM users WHERE id = ?").bind(am[1]).first();
+        if (!u || !u.avatar) return new Response("", { status: 404 });
+        const info = await (await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${u.avatar}`)).json();
+        if (!info.ok) return new Response("", { status: 404 });
+        const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
+        return new Response(r.body, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
       }
       if (path === "/api/recovery" && req.method === "POST") {
         const { password } = await req.json().catch(() => ({}));
