@@ -1,6 +1,7 @@
 import { PAGE } from "./page.js";
 import { ICON_192, ICON_512, MANIFEST, SW_JS } from "./pwa-assets.js";
 import { VIEWER_JS } from "./viewer-assets.js";
+import { SOCIAL_JS } from "./social-assets.js";
 import { INTRO_CSS, INTRO_JS } from "./intro-assets.js";
 
 const MAX_SIZE = 50 * 1024 * 1024; // Telegram bot upload limit
@@ -37,7 +38,7 @@ async function currentUser(req, env) {
   const t = getCookie(req, "sid");
   if (!t) return null;
   const row = await env.DB.prepare(
-    "SELECT users.id, users.username FROM sessions JOIN users ON users.id = sessions.user_id WHERE token = ? AND expires > ?"
+    "SELECT users.* FROM sessions JOIN users ON users.id = sessions.user_id WHERE token = ? AND expires > ?"
   ).bind(t, Date.now()).first();
   return row || null;
 }
@@ -140,13 +141,19 @@ async function ensureSchema(env) {
   await env.DB.batch([
     env.DB.prepare("CREATE TABLE IF NOT EXISTS folders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, parent_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, created INTEGER NOT NULL)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS shares (token TEXT PRIMARY KEY, file_id INTEGER NOT NULL, user_id INTEGER NOT NULL, created INTEGER NOT NULL)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS follows (follower_id INTEGER NOT NULL, followee_id INTEGER NOT NULL, created INTEGER NOT NULL, PRIMARY KEY (follower_id, followee_id))"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS chat_groups (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created INTEGER NOT NULL)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS group_members (group_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (group_id, user_id))"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL DEFAULT 0, sender_id INTEGER NOT NULL, body TEXT NOT NULL DEFAULT '', file_id INTEGER NOT NULL DEFAULT 0, fname TEXT NOT NULL DEFAULT '', fsize INTEGER NOT NULL DEFAULT 0, fmime TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_msgs ON msgs (kind, a, b, id)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS reads (user_id INTEGER NOT NULL, kind TEXT NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, last_id INTEGER NOT NULL, PRIMARY KEY (user_id, kind, a, b))"),
   ]);
   const cols = ((await env.DB.prepare("PRAGMA table_info(files)").all()).results || []).map((r) => r.name);
   if (!cols.includes("folder_id")) await env.DB.prepare("ALTER TABLE files ADD COLUMN folder_id INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("deleted")) await env.DB.prepare("ALTER TABLE files ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0").run();
   if (!cols.includes("deleted_at")) await env.DB.prepare("ALTER TABLE files ADD COLUMN deleted_at INTEGER NOT NULL DEFAULT 0").run();
   const ucols = ((await env.DB.prepare("PRAGMA table_info(users)").all()).results || []).map((r) => r.name);
-  for (const [n, d] of [["nickname", "TEXT NOT NULL DEFAULT ''"], ["bio", "TEXT NOT NULL DEFAULT ''"], ["avatar", "TEXT NOT NULL DEFAULT ''"], ["hide_online", "INTEGER NOT NULL DEFAULT 0"], ["no_dm", "INTEGER NOT NULL DEFAULT 0"], ["last_seen", "INTEGER NOT NULL DEFAULT 0"]]) {
+  for (const [n, d] of [["nickname", "TEXT NOT NULL DEFAULT ''"], ["bio", "TEXT NOT NULL DEFAULT ''"], ["avatar", "TEXT NOT NULL DEFAULT ''"], ["hide_online", "INTEGER NOT NULL DEFAULT 0"], ["no_dm", "INTEGER NOT NULL DEFAULT 0"], ["last_seen", "INTEGER NOT NULL DEFAULT 0"], ["blocked", "INTEGER NOT NULL DEFAULT 0"], ["fake", "INTEGER NOT NULL DEFAULT 0"]]) {
     if (!ucols.includes(n)) await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${n} ${d}`).run();
   }
   schemaReady = true;
@@ -166,6 +173,30 @@ const profileOf = (u, env) => ({
   id: u.id, username: u.username, nickname: u.nickname || u.username, bio: u.bio || "", avatar: !!u.avatar,
   hide_online: u.hide_online, no_dm: u.no_dm, admin: (env.ADMIN_USERNAME || "").trim().toLowerCase() === u.username,
 });
+const onlineOf = (u) => !u.hide_online && !u.fake && Date.now() - (u.last_seen || 0) < 90000;
+const pubUser = (u) => ({ id: u.id, username: u.username, nickname: u.nickname || u.username, avatar: !!u.avatar, bio: u.bio || "", online: onlineOf(u), seen: u.hide_online || u.fake ? 0 : u.last_seen || 0 });
+const isAdminName = (env, name) => (env.ADMIN_USERNAME || "").trim().toLowerCase() === name;
+const chatKey = (me, kind, id) => (kind === "g" ? { kind: "g", a: id, b: 0 } : { kind: "u", a: Math.min(me, id), b: Math.max(me, id) });
+async function inGroup(env, uid, gid) { return !!(await env.DB.prepare("SELECT 1 AS x FROM group_members WHERE group_id = ? AND user_id = ?").bind(gid, uid).first()); }
+async function canSee(env, uid, m) { return m.kind === "u" ? m.a === uid || m.b === uid : inGroup(env, uid, m.a); }
+const UNREAD_WHERE = "m.sender_id != ? AND ((m.kind = 'u' AND (m.a = ? OR m.b = ?)) OR (m.kind = 'g' AND m.a IN (SELECT group_id FROM group_members WHERE user_id = ?))) AND m.id > COALESCE((SELECT last_id FROM reads r WHERE r.user_id = ? AND r.kind = m.kind AND r.a = m.a AND r.b = m.b), 0)";
+async function tgBackup(env, text) {
+  try {
+    await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id: env.CHANNEL_ID, text: text.slice(0, 3900), disable_notification: true }) });
+  } catch (e) {}
+}
+async function freeUsername(env, base) {
+  base = (base || "user").slice(0, 16);
+  if (base.length < 3) base = "user_" + base;
+  let u = base.slice(0, 20);
+  for (let i = 0; i < 10; i++) {
+    if (!(await env.DB.prepare("SELECT 1 AS x FROM users WHERE username = ?").bind(u).first())) return u;
+    u = (base.slice(0, 16) + "_" + Math.floor(10 + Math.random() * 990)).slice(0, 20);
+  }
+  return base.slice(0, 12) + "_" + Date.now().toString(36).slice(-6);
+}
+const FIRST = ["Aarav", "Vivaan", "Aditya", "Ishaan", "Kabir", "Rohan", "Arjun", "Ananya", "Diya", "Kiara", "Meera", "Saanvi", "Riya", "Aisha", "Zoya", "Neha", "Karan", "Dev", "Yash", "Nikhil", "Sneha", "Pooja", "Rahul", "Simran"];
+const LAST = ["Sharma", "Verma", "Singh", "Patel", "Gupta", "Khan", "Mehta", "Joshi", "Reddy", "Nair", "Das", "Yadav", "Jain", "Kapoor", "Malhotra", "Thakur"];
 const NP_SQL = "CASE WHEN file_id LIKE 'parts:%' THEN (SELECT COUNT(*) FROM parts WHERE parts.upload_id = substr(files.file_id, 7) AND parts.idx >= 0) ELSE 0 END AS np";
 const ids = (a) => (Array.isArray(a) ? a : []).map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n)).slice(0, 500);
 const qs = (a) => a.map(() => "?").join(",");
@@ -250,6 +281,7 @@ const worker = {
       return new Response(bin, { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
     }
 
+    if (path === "/social.js") return new Response(SOCIAL_JS, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "public, max-age=300" } });
     if (path === "/viewer.js") return new Response(VIEWER_JS, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "public, max-age=300" } });
     // ---------- Public share links ----------
     const sm = path.match(/^\/s\/([A-Za-z0-9]{10,40})$/);
@@ -325,6 +357,7 @@ const worker = {
       const { username, password } = await req.json().catch(() => ({}));
       const u = await env.DB.prepare("SELECT * FROM users WHERE username = ?").bind((username || "").toLowerCase()).first();
       if (!u || (await hashPw(password || "", u.salt)) !== u.hash) return json({ error: "Wrong username or password" }, 401);
+      if (u.blocked) return json({ error: "Your account has been blocked" }, 403);
       const cookie = await startSession(env, u.id);
       return json({ ok: true }, 200, { "set-cookie": cookie });
     }
@@ -357,6 +390,14 @@ const worker = {
       const user = await currentUser(req, env);
       if (!user) return json({ error: "Please log in" }, 401);
       await ensureSchema(env);
+      if (user.blocked) return json({ error: "Your account has been blocked" }, 403);
+      const now0 = Date.now();
+      if (now0 - (user.last_seen || 0) > 60000) {
+        await env.DB.prepare("UPDATE users SET last_seen = ? WHERE id = ?").bind(now0, user.id).run();
+        user.last_seen = now0;
+      }
+      const admin = isAdminName(env, user.username);
+      if (path.startsWith("/api/admin/") && !admin) return json({ error: "Admins only" }, 403);
 
       if (path === "/api/files" && req.method === "GET") {
         await ensureParts(env);
@@ -566,7 +607,9 @@ const worker = {
       }
       if (path === "/api/me" && req.method === "GET") {
         const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
-        return json(profileOf(u, env));
+        const fw = (await env.DB.prepare("SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?").bind(user.id).first()).n;
+        const fg = (await env.DB.prepare("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ?").bind(user.id).first()).n;
+        return json({ ...profileOf(u, env), followers: fw, following: fg });
       }
       if (path === "/api/me" && req.method === "POST") {
         const b = await req.json().catch(() => ({}));
@@ -613,6 +656,246 @@ const worker = {
         const r = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${info.result.file_path}`);
         return new Response(r.body, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=86400", "x-content-type-options": "nosniff" } });
       }
+      if (path === "/api/unread" && req.method === "GET") {
+        const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM msgs m WHERE ${UNREAD_WHERE}`).bind(user.id, user.id, user.id, user.id, user.id).first();
+        return json({ n: r.n });
+      }
+      if (path === "/api/search" && req.method === "GET") {
+        const q = (url.searchParams.get("q") || "").replace(/[%_]/g, "").trim().slice(0, 30);
+        const base = "SELECT * FROM users WHERE blocked = 0 AND id != ?";
+        const rows = q
+          ? (await env.DB.prepare(`${base} AND (username LIKE ? OR nickname LIKE ?) ORDER BY (username LIKE ?) DESC, last_seen DESC LIMIT 30`).bind(user.id, q + "%", "%" + q + "%", q + "%").all()).results
+          : (await env.DB.prepare(`${base} ORDER BY last_seen DESC, id DESC LIMIT 40`).bind(user.id).all()).results;
+        const fol = new Set((await env.DB.prepare("SELECT followee_id FROM follows WHERE follower_id = ?").bind(user.id).all()).results.map((r) => r.followee_id));
+        const users = rows.map((u) => ({ ...pubUser(u), isFollowing: fol.has(u.id) }));
+        return json({ users, online: q ? [] : users.filter((u) => u.online) });
+      }
+      const um = path.match(/^\/api\/user\/(\d+)$/);
+      if (um && req.method === "GET") {
+        const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(um[1]).first();
+        if (!u || (u.blocked && !admin)) return json({ error: "User not found" }, 404);
+        const one = async (sql, ...b) => (await env.DB.prepare(sql).bind(...b).first()).n;
+        return json({
+          ...pubUser(u),
+          followers: await one("SELECT COUNT(*) AS n FROM follows WHERE followee_id = ?", u.id),
+          following: await one("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ?", u.id),
+          isFollowing: (await one("SELECT COUNT(*) AS n FROM follows WHERE follower_id = ? AND followee_id = ?", user.id, u.id)) > 0,
+          self: u.id === user.id,
+          canMsg: u.id !== user.id && !u.blocked && (!u.no_dm || admin),
+        });
+      }
+      if (path === "/api/follow" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const id = parseInt(b.id, 10);
+        const t = await env.DB.prepare("SELECT id, blocked FROM users WHERE id = ?").bind(id).first();
+        if (!t || t.blocked || id === user.id) return json({ error: "User not found" }, 404);
+        if (b.on) await env.DB.prepare("INSERT OR IGNORE INTO follows (follower_id, followee_id, created) VALUES (?, ?, ?)").bind(user.id, id, Date.now()).run();
+        else await env.DB.prepare("DELETE FROM follows WHERE follower_id = ? AND followee_id = ?").bind(user.id, id).run();
+        return json({ ok: true });
+      }
+      if (path === "/api/follows" && req.method === "GET") {
+        const id = parseInt(url.searchParams.get("id"), 10);
+        const t = url.searchParams.get("t") === "following" ? "following" : "followers";
+        const sql = t === "followers"
+          ? "SELECT u.* FROM follows f JOIN users u ON u.id = f.follower_id WHERE f.followee_id = ? AND u.blocked = 0 ORDER BY f.created DESC LIMIT 300"
+          : "SELECT u.* FROM follows f JOIN users u ON u.id = f.followee_id WHERE f.follower_id = ? AND u.blocked = 0 ORDER BY f.created DESC LIMIT 300";
+        const rows = (await env.DB.prepare(sql).bind(id).all()).results;
+        const fol = new Set((await env.DB.prepare("SELECT followee_id FROM follows WHERE follower_id = ?").bind(user.id).all()).results.map((r) => r.followee_id));
+        return json({ users: rows.map((u) => ({ ...pubUser(u), isFollowing: fol.has(u.id) })) });
+      }
+      if (path === "/api/follower/remove" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        await env.DB.prepare("DELETE FROM follows WHERE followee_id = ? AND follower_id = ?").bind(user.id, parseInt(b.id, 10)).run();
+        return json({ ok: true });
+      }
+
+      if (path === "/api/chats" && req.method === "GET") {
+        const me = user.id;
+        const last = (await env.DB.prepare("SELECT m.* FROM msgs m JOIN (SELECT kind, a, b, MAX(id) AS mid FROM msgs WHERE (kind = 'u' AND (a = ? OR b = ?)) OR (kind = 'g' AND a IN (SELECT group_id FROM group_members WHERE user_id = ?)) GROUP BY kind, a, b) t ON m.id = t.mid ORDER BY m.id DESC").bind(me, me, me).all()).results;
+        const un = (await env.DB.prepare(`SELECT m.kind, m.a, m.b, COUNT(*) AS n FROM msgs m WHERE ${UNREAD_WHERE} GROUP BY m.kind, m.a, m.b`).bind(me, me, me, me, me).all()).results;
+        const groups = (await env.DB.prepare("SELECT g.id, g.name, g.created FROM chat_groups g JOIN group_members gm ON gm.group_id = g.id WHERE gm.user_id = ?").bind(me).all()).results;
+        const peers = [...new Set(last.filter((m) => m.kind === "u").map((m) => (m.a === me ? m.b : m.a)))];
+        const pu = peers.length ? (await env.DB.prepare(`SELECT * FROM users WHERE id IN (${qs(peers)})`).bind(...peers).all()).results : [];
+        const pm = Object.fromEntries(pu.map((u) => [u.id, pubUser(u)]));
+        const uc = (k, a, b) => (un.find((x) => x.kind === k && x.a === a && x.b === b) || {}).n || 0;
+        const sum = (m) => ({ body: m.body, file: m.fname, s: m.sender_id, t: m.created });
+        const out = [];
+        for (const m of last) {
+          if (m.kind === "u") {
+            const pid = m.a === me ? m.b : m.a;
+            if (pm[pid]) out.push({ kind: "u", id: pid, user: pm[pid], last: sum(m), unread: uc("u", m.a, m.b) });
+          } else {
+            const g = groups.find((x) => x.id === m.a);
+            if (g) out.push({ kind: "g", id: g.id, name: g.name, last: sum(m), unread: uc("g", m.a, 0) });
+          }
+        }
+        for (const g of groups) if (!out.find((o) => o.kind === "g" && o.id === g.id)) out.push({ kind: "g", id: g.id, name: g.name, last: null, unread: 0 });
+        return json({ chats: out });
+      }
+      if (path === "/api/chat" && req.method === "GET") {
+        const kind = url.searchParams.get("kind") === "g" ? "g" : "u";
+        const id = parseInt(url.searchParams.get("id"), 10), after = parseInt(url.searchParams.get("after"), 10) || 0, me = user.id;
+        if (!id) return json({ error: "Bad chat" }, 400);
+        const k = chatKey(me, kind, id);
+        const extra = {};
+        if (kind === "g") {
+          if (!(await inGroup(env, me, id))) return json({ error: "You are not in this group" }, 403);
+          const g = await env.DB.prepare("SELECT id, name FROM chat_groups WHERE id = ?").bind(id).first();
+          const cnt = (await env.DB.prepare("SELECT COUNT(*) AS n FROM group_members WHERE group_id = ?").bind(id).first()).n;
+          extra.group = { id, name: g ? g.name : "Group", count: cnt };
+        } else {
+          const pu = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first();
+          if (!pu || pu.blocked) return json({ error: "User not found" }, 404);
+          extra.peer = pubUser(pu);
+        }
+        const rows = after > 0
+          ? (await env.DB.prepare("SELECT * FROM msgs WHERE kind = ? AND a = ? AND b = ? AND id > ? ORDER BY id LIMIT 100").bind(k.kind, k.a, k.b, after).all()).results
+          : (await env.DB.prepare("SELECT * FROM (SELECT * FROM msgs WHERE kind = ? AND a = ? AND b = ? ORDER BY id DESC LIMIT 60) ORDER BY id").bind(k.kind, k.a, k.b).all()).results;
+        const sids = [...new Set(rows.map((m) => m.sender_id))];
+        const su = sids.length ? (await env.DB.prepare(`SELECT * FROM users WHERE id IN (${qs(sids)})`).bind(...sids).all()).results : [];
+        const users = Object.fromEntries(su.map((u) => [u.id, pubUser(u)]));
+        if (rows.length) await env.DB.prepare("INSERT OR REPLACE INTO reads (user_id, kind, a, b, last_id) VALUES (?, ?, ?, ?, ?)").bind(me, k.kind, k.a, k.b, rows[rows.length - 1].id).run();
+        return json({ ...extra, users, msgs: rows.map((m) => ({ id: m.id, s: m.sender_id, body: m.body, t: m.created, f: m.file_id ? { name: m.fname, size: m.fsize, mime: m.fmime } : null })) });
+      }
+      if (path === "/api/send" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const kind = b.kind === "g" ? "g" : "u", id = parseInt(b.id, 10), me = user.id;
+        const body = String(b.body || "").trim().slice(0, 2000);
+        let f = null;
+        if (b.file) {
+          f = await env.DB.prepare("SELECT id, name, size, mime FROM files WHERE id = ? AND user_id = ? AND deleted = 0").bind(parseInt(b.file, 10), me).first();
+          if (!f) return json({ error: "File not found" }, 404);
+        }
+        if (!body && !f) return json({ error: "Write a message" }, 400);
+        const k = chatKey(me, kind, id);
+        let gname = "";
+        if (kind === "g") {
+          if (!(await inGroup(env, me, id))) return json({ error: "You are not in this group" }, 403);
+          gname = ((await env.DB.prepare("SELECT name FROM chat_groups WHERE id = ?").bind(id).first()) || {}).name || "";
+        } else {
+          const pu = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(id).first();
+          if (!pu || pu.blocked || pu.id === me) return json({ error: "User not found" }, 404);
+          if (pu.no_dm && !admin) return json({ error: "This person is not accepting messages" }, 403);
+        }
+        const r = await env.DB.prepare("INSERT INTO msgs (kind, a, b, sender_id, body, file_id, fname, fsize, fmime, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(k.kind, k.a, k.b, me, body, f ? f.id : 0, f ? f.name : "", f ? f.size : 0, f ? f.mime : "", Date.now()).run();
+        if (kind === "g") await tgBackup(env, `[${gname}] ${user.nickname || user.username}: ${body}${f ? " 📎 " + f.name : ""}`);
+        return json({ ok: true, id: r.meta.last_row_id });
+      }
+      const fm = path.match(/^\/api\/mfile\/(\d+)$/);
+      if (fm && req.method === "GET") {
+        const m = await env.DB.prepare("SELECT * FROM msgs WHERE id = ?").bind(fm[1]).first();
+        if (!m || !m.file_id || !(await canSee(env, user.id, m))) return json({ error: "Not found" }, 404);
+        const f = await env.DB.prepare("SELECT * FROM files WHERE id = ? AND deleted = 0").bind(m.file_id).first();
+        if (!f) return json({ error: "This file is no longer available" }, 404);
+        return serveFile(req, env, url, f);
+      }
+      if (path === "/api/msg/save" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const m = await env.DB.prepare("SELECT * FROM msgs WHERE id = ?").bind(parseInt(b.id, 10)).first();
+        if (!m || !m.file_id || !(await canSee(env, user.id, m))) return json({ error: "Not found" }, 404);
+        const f = await env.DB.prepare("SELECT * FROM files WHERE id = ? AND deleted = 0").bind(m.file_id).first();
+        if (!f) return json({ error: "This file is no longer available" }, 404);
+        let fid = f.file_id;
+        if (fid.startsWith("parts:")) {
+          await ensureParts(env);
+          const nu = crypto.randomUUID();
+          await env.DB.prepare("INSERT INTO parts (upload_id, user_id, idx, file_id, size) SELECT ?, ?, idx, file_id, size FROM parts WHERE upload_id = ? AND user_id = ?").bind(nu, user.id, fid.slice(6), f.user_id).run();
+          fid = "parts:" + nu;
+        }
+        await env.DB.prepare("INSERT INTO files (user_id, file_id, name, size, mime, created, folder_id) VALUES (?, ?, ?, ?, ?, ?, 0)").bind(user.id, fid, f.name, f.size, f.mime, Date.now()).run();
+        return json({ ok: true });
+      }
+
+      if (path === "/api/admin/users" && req.method === "GET") {
+        const rows = (await env.DB.prepare("SELECT id, username, nickname, avatar != '' AS avatar, fake, blocked, last_seen, (SELECT COUNT(*) FROM follows WHERE followee_id = users.id) AS fc FROM users ORDER BY id DESC LIMIT 1000").all()).results;
+        return json({ users: rows.map((u) => ({ ...u, nickname: u.nickname || u.username, avatar: !!u.avatar, admin: isAdminName(env, u.username) })) });
+      }
+      if (path === "/api/admin/block" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const t = await env.DB.prepare("SELECT id, username FROM users WHERE id = ?").bind(parseInt(b.id, 10)).first();
+        if (!t) return json({ error: "User not found" }, 404);
+        if (isAdminName(env, t.username)) return json({ error: "You cannot block the admin" }, 400);
+        await env.DB.prepare("UPDATE users SET blocked = ? WHERE id = ?").bind(b.on ? 1 : 0, t.id).run();
+        if (b.on) await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(t.id).run();
+        return json({ ok: true });
+      }
+      if (path === "/api/admin/fake" && req.method === "POST") {
+        const form = await req.formData();
+        const nick = String(form.get("nickname") || "").trim().slice(0, 30);
+        if (!nick) return json({ error: "Enter a name" }, 400);
+        const uname = await freeUsername(env, cleanUser(form.get("username")) || cleanUser(nick));
+        const r = await env.DB.prepare("INSERT INTO users (username, salt, hash, nickname, bio, fake) VALUES (?, ?, '!', ?, ?, 1)").bind(uname, crypto.randomUUID(), nick, String(form.get("bio") || "").trim().slice(0, 120)).run();
+        const file = form.get("file");
+        if (file && typeof file !== "string" && file.size <= 3 * 1024 * 1024) {
+          const fd = new FormData();
+          fd.append("chat_id", env.CHANNEL_ID);
+          fd.append("document", file, "avatar.jpg");
+          fd.append("caption", "avatar:" + uname);
+          const data = await sendDoc(env, fd);
+          const pf = data.ok ? fileOf(data.result) : null;
+          if (pf) await env.DB.prepare("UPDATE users SET avatar = ? WHERE id = ?").bind(pf.file_id, r.meta.last_row_id).run();
+        }
+        return json({ ok: true, id: r.meta.last_row_id, username: uname });
+      }
+      if (path === "/api/admin/fake/gen" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const n = Math.max(0, Math.min(50, parseInt(b.n, 10) || 0));
+        let made = 0;
+        for (let i = 0; i < n; i++) {
+          const f = FIRST[Math.floor(Math.random() * FIRST.length)], l = LAST[Math.floor(Math.random() * LAST.length)];
+          const uname = await freeUsername(env, (f + "_" + l).toLowerCase());
+          await env.DB.prepare("INSERT INTO users (username, salt, hash, nickname, fake) VALUES (?, ?, '!', ?, 1)").bind(uname, crypto.randomUUID(), f + " " + l).run();
+          made++;
+        }
+        return json({ ok: true, made });
+      }
+      if (path === "/api/admin/followers" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const t = parseInt(b.target, 10);
+        if (!(await env.DB.prepare("SELECT id FROM users WHERE id = ?").bind(t).first())) return json({ error: "User not found" }, 404);
+        if (b.remove) {
+          if (b.all) await env.DB.prepare("DELETE FROM follows WHERE followee_id = ?").bind(t).run();
+          else { const l = ids(b.ids); if (l.length) await env.DB.prepare(`DELETE FROM follows WHERE followee_id = ? AND follower_id IN (${qs(l)})`).bind(t, ...l).run(); }
+          return json({ ok: true });
+        }
+        let list = ids(b.ids).filter((x) => x !== t), short = false;
+        if (!list.length && b.count) {
+          const n = Math.min(500, parseInt(b.count, 10) || 0);
+          list = (await env.DB.prepare("SELECT id FROM users WHERE fake = 1 AND id != ? AND id NOT IN (SELECT follower_id FROM follows WHERE followee_id = ?) ORDER BY RANDOM() LIMIT ?").bind(t, t, n).all()).results.map((r) => r.id);
+          short = list.length < n;
+        }
+        for (let i = 0; i < list.length; i += 40) {
+          await env.DB.batch(list.slice(i, i + 40).map((id) => env.DB.prepare("INSERT OR IGNORE INTO follows (follower_id, followee_id, created) VALUES (?, ?, ?)").bind(id, t, Date.now() - Math.floor(Math.random() * 20 * 86400000))));
+        }
+        return json({ ok: true, added: list.length, short });
+      }
+      if (path === "/api/admin/groups" && req.method === "GET") {
+        const gs = (await env.DB.prepare("SELECT id, name FROM chat_groups ORDER BY id DESC").all()).results;
+        const ms = (await env.DB.prepare("SELECT group_id, user_id FROM group_members").all()).results;
+        return json({ groups: gs.map((g) => ({ ...g, members: ms.filter((m) => m.group_id === g.id).map((m) => m.user_id) })) });
+      }
+      if (path === "/api/admin/group" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const name = String(b.name || "").trim().slice(0, 40);
+        if (!name) return json({ error: "Enter a group name" }, 400);
+        let gid = parseInt(b.id, 10) || 0;
+        if (gid) await env.DB.prepare("UPDATE chat_groups SET name = ? WHERE id = ?").bind(name, gid).run();
+        else gid = (await env.DB.prepare("INSERT INTO chat_groups (name, created) VALUES (?, ?)").bind(name, Date.now()).run()).meta.last_row_id;
+        const mem = ids(b.members);
+        await env.DB.prepare("DELETE FROM group_members WHERE group_id = ?").bind(gid).run();
+        for (let i = 0; i < mem.length; i += 40) await env.DB.batch(mem.slice(i, i + 40).map((u) => env.DB.prepare("INSERT OR IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)").bind(gid, u)));
+        return json({ ok: true, id: gid });
+      }
+      if (path === "/api/admin/group/delete" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const gid = parseInt(b.id, 10);
+        await env.DB.prepare("DELETE FROM msgs WHERE kind = 'g' AND a = ?").bind(gid).run();
+        await env.DB.prepare("DELETE FROM group_members WHERE group_id = ?").bind(gid).run();
+        await env.DB.prepare("DELETE FROM chat_groups WHERE id = ?").bind(gid).run();
+        return json({ ok: true });
+      }
+
       if (path === "/api/recovery" && req.method === "POST") {
         const { password } = await req.json().catch(() => ({}));
         const u = await env.DB.prepare("SELECT * FROM users WHERE id = ?").bind(user.id).first();
