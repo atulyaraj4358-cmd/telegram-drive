@@ -12,3 +12,4 @@ database_id = "d71c4742-fe36-4283-bcf1-7c680f2dc096"
 # Optional var: MINIAPP_LINK = "https://t.me/YourBot/app"
 [vars]
 MINIAPP_LINK = "https://t.me/Raaaaaaaaajjjjj_bot/Save"
+ADMIN_USERNAME = "atulya"
