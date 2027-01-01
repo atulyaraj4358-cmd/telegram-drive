@@ -1,25 +1,44 @@
 name: Build APK
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'app/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+permissions:
+  contents: write
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Find project
-        run: |
-          if [ -f atulya-app.zip ]; then unzip -q atulya-app.zip -d proj; echo "DIR=proj/atulya-app" >> "$GITHUB_ENV"; else echo "DIR=." >> "$GITHUB_ENV"; fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Create the signing key once
+        run: |
+          if [ ! -f app/mykey.jks ]; then
+            keytool -genkeypair -keystore app/mykey.jks -alias mykey -keyalg RSA -keysize 2048 -validity 36500 -storepass android -keypass android -dname "CN=My Drive"
+            git config user.name "github-actions"
+            git config user.email "actions@users.noreply.github.com"
+            git add app/mykey.jks
+            git commit -m "Add signing key"
+            git push
+          fi
       - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
       - name: Build debug APK
-        working-directory: ${{ env.DIR }}
         run: gradle assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
+      - name: Publish as Latest APK
+        uses: softprops/action-gh-release@v2
         with:
-          name: MyDrive-APK
-          path: ${{ env.DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          tag_name: latest
+          name: Latest APK
+          files: app/build/outputs/apk/debug/app-debug.apk
