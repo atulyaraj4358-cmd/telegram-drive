@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ghost"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/ghost"
+        android:shortcutLongLabel="@string/ghost">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.atulya.mydrive"
+            android:targetClass="com.atulya.mydrive.PrivateActivity" />
+    </shortcut>
+</shortcuts>

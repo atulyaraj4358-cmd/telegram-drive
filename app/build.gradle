@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.atulya.mydrive'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.atulya.mydrive"
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+    // Fixed signing key (created once by the build workflow) so every new APK installs over the old one
+    def ks = file('mykey.jks')
+    if (ks.exists()) {
+        signingConfigs {
+            mine {
+                storeFile ks
+                storePassword 'android'
+                keyAlias 'mykey'
+                keyPassword 'android'
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (ks.exists()) signingConfig signingConfigs.mine
+        }
+        release { minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
