@@ -158,6 +158,8 @@ async function ensureSchema(env) {
   for (const [n, d] of [["nickname", "TEXT NOT NULL DEFAULT ''"], ["bio", "TEXT NOT NULL DEFAULT ''"], ["avatar", "TEXT NOT NULL DEFAULT ''"], ["hide_online", "INTEGER NOT NULL DEFAULT 0"], ["no_dm", "INTEGER NOT NULL DEFAULT 0"], ["last_seen", "INTEGER NOT NULL DEFAULT 0"], ["blocked", "INTEGER NOT NULL DEFAULT 0"], ["fake", "INTEGER NOT NULL DEFAULT 0"]]) {
     if (!ucols.includes(n)) await env.DB.prepare(`ALTER TABLE users ADD COLUMN ${n} ${d}`).run();
   }
+  const mcols = ((await env.DB.prepare("PRAGMA table_info(msgs)").all()).results || []).map((r) => r.name);
+  if (!mcols.includes("del")) await env.DB.prepare("ALTER TABLE msgs ADD COLUMN del INTEGER NOT NULL DEFAULT 0").run();
   schemaReady = true;
 }
 const cleanUser = (v) => String(v || "").toLowerCase().trim().split(/\s+/).join("_").replace(/[^a-z0-9_]/g, "").slice(0, 20);
@@ -743,7 +745,7 @@ const worker = {
         const pu = peers.length ? (await env.DB.prepare(`SELECT * FROM users WHERE id IN (${qs(peers)})`).bind(...peers).all()).results : [];
         const pm = Object.fromEntries(pu.map((u) => [u.id, pubUser(u)]));
         const uc = (k, a, b) => (un.find((x) => x.kind === k && x.a === a && x.b === b) || {}).n || 0;
-        const sum = (m) => ({ body: m.body, file: m.fname, s: m.sender_id, t: m.created });
+        const sum = (m) => ({ body: m.del ? "" : m.body, file: m.del ? "" : m.fname, del: m.del, s: m.sender_id, t: m.created });
         const out = [];
         for (const m of last) {
           if (m.kind === "u") {
@@ -780,7 +782,13 @@ const worker = {
         const su = sids.length ? (await env.DB.prepare(`SELECT * FROM users WHERE id IN (${qs(sids)})`).bind(...sids).all()).results : [];
         const users = Object.fromEntries(su.map((u) => [u.id, pubUser(u)]));
         if (rows.length) await env.DB.prepare("INSERT OR REPLACE INTO reads (user_id, kind, a, b, last_id) VALUES (?, ?, ?, ?, ?)").bind(me, k.kind, k.a, k.b, rows[rows.length - 1].id).run();
-        return json({ ...extra, users, msgs: rows.map((m) => ({ id: m.id, s: m.sender_id, body: m.body, t: m.created, f: m.file_id ? { name: m.fname, size: m.fsize, mime: m.fmime } : null })) });
+        let gone = [], peerRead = 0;
+        if (after > 0) gone = (await env.DB.prepare("SELECT id FROM msgs WHERE kind = ? AND a = ? AND b = ? AND del = 1 AND id <= ? AND id > ?").bind(k.kind, k.a, k.b, after, after - 120).all()).results.map((r) => r.id);
+        if (kind === "u") {
+          const pr = await env.DB.prepare("SELECT last_id FROM reads WHERE user_id = ? AND kind = 'u' AND a = ? AND b = ?").bind(id, k.a, k.b).first();
+          peerRead = pr ? pr.last_id : 0;
+        }
+        return json({ ...extra, users, gone, peerRead, msgs: rows.map((m) => ({ id: m.id, s: m.sender_id, body: m.del ? "" : m.body, t: m.created, d: m.del ? 1 : 0, f: m.file_id && !m.del ? { name: m.fname, size: m.fsize, mime: m.fmime } : null })) });
       }
       if (path === "/api/send" && req.method === "POST") {
         const b = await req.json().catch(() => ({}));
@@ -806,6 +814,14 @@ const worker = {
           .bind(k.kind, k.a, k.b, me, body, f ? f.id : 0, f ? f.name : "", f ? f.size : 0, f ? f.mime : "", Date.now()).run();
         if (kind === "g") await tgBackup(env, `[${gname}] ${user.nickname || user.username}: ${body}${f ? " 📎 " + f.name : ""}`);
         return json({ ok: true, id: r.meta.last_row_id });
+      }
+      if (path === "/api/msg/unsend" && req.method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        const m = await env.DB.prepare("SELECT * FROM msgs WHERE id = ?").bind(parseInt(b.id, 10)).first();
+        if (!m || !(await canSee(env, user.id, m))) return json({ error: "Not found" }, 404);
+        if (m.sender_id !== user.id && !(admin && m.kind === "g")) return json({ error: "You can only unsend your own messages" }, 403);
+        await env.DB.prepare("UPDATE msgs SET del = 1, body = '', file_id = 0, fname = '', fsize = 0, fmime = '' WHERE id = ?").bind(m.id).run();
+        return json({ ok: true });
       }
       const fm = path.match(/^\/api\/mfile\/(\d+)$/);
       if (fm && req.method === "GET") {
